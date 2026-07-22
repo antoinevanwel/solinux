@@ -17,6 +17,10 @@
 //   vm_console_resize(w, h)     schedule a terminal winsize update
 // Guest console output arrives through the host_console_write import,
 // synchronously during a vm_step/vm_boot call.
+//
+// Networking: the guest gets a virtio-net eth0 whose frames feed the in-wasm
+// NAT gateway (net.c). The host never sees packets - it services net.c's
+// narrow socket imports (host_tcp_*/host_udp_*) with real sockets.
 
 #include <stdlib.h>
 #include <string.h>
@@ -27,11 +31,23 @@
 #include "virtio.h"
 #include "machine.h"
 
+#include "net.h"
+
 __attribute__((import_module("env"), import_name("host_console_write")))
 extern void host_console_write(const char *ptr, int len);
 
 static VirtMachine *vm;
 static VirtMachineParams params;
+
+// --- network: guest virtio-net -> in-wasm NAT (net.c) ----------------------
+
+static EthernetDevice *eth;
+
+static void eth_write_packet(EthernetDevice *net, const uint8_t *buf, int len)
+{
+    (void)net;
+    net_input(buf, len);
+}
 
 // --- console: guest tty <-> host ------------------------------------------
 
@@ -206,6 +222,16 @@ int vm_boot(int ram_mb, const char *cmdline, int cmdline_len)
     cons->read_data = cons_read;
     params.console = cons;
 
+    // virtio-net eth0 into the NAT gateway (locally administered MAC).
+    static const uint8_t MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    eth = mallocz(sizeof(*eth));
+    memcpy(eth->mac_addr, MAC, 6);
+    eth->write_packet = eth_write_packet;
+    params.tab_eth[0].net = eth;
+    params.tab_eth[0].driver = strdup("user");
+    params.eth_count = 1;
+    net_init(eth);
+
     vm = virt_machine_init(&params);
     if (!vm)
         return -1;
@@ -241,12 +267,17 @@ int vm_step(int budget)
         }
     }
 
+    net_poll();
+
     while (budget > 0) {
         delay = virt_machine_get_sleep_duration(vm, MAX_SLEEP_TIME);
         if (delay != 0)
             break;
         virt_machine_interp(vm, EXEC_SLICE_CYCLES);
         budget -= EXEC_SLICE_CYCLES;
+        // Between slices too: the guest may have freed rx-ring buffers that
+        // queued frames or flow-controlled TCP data are waiting on.
+        net_poll();
     }
     return delay;
 }

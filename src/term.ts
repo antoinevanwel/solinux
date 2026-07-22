@@ -17,10 +17,12 @@ export type Screen = {
   // set on any visible change; consumer clears it after repainting
   dirty: boolean
   write(bytes: Uint8Array): void
-  // Resize the grid in place, keeping the cursor, colors, parser state and
-  // the visible cells that still fit. Preserving the internal cursor is what
-  // lets the guest's post-SIGWINCH redraw (CR + prompt + erase-below) land on
-  // the right row instead of wiping the screen from the top.
+  // Resize the grid, reflowing content: soft-wrapped lines are re-joined and
+  // re-wrapped at the new width, so a line that overflowed the old width spans
+  // the full new width instead of staying broken. The cursor is tracked
+  // through the reflow (colors and parser state are kept) so the guest's
+  // post-SIGWINCH redraw (CR + prompt + erase-below) lands on the right row
+  // instead of wiping the screen from the top.
   resize(cols: number, rows: number): void
 }
 
@@ -57,6 +59,11 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
   let chars = new Uint32Array(n).fill(0x20)
   let fg = new Uint32Array(n).fill(DEFAULT_FG)
   let bg = new Uint32Array(n).fill(DEFAULT_BG)
+  // wrapped[y] === 1 means physical row y is a soft wrap: its content
+  // overflowed the width and continues on row y+1. Hard line breaks (a
+  // newline) leave it 0. This one bit per row is what lets resize re-join and
+  // re-wrap an overflowed line at the new width instead of leaving it split.
+  let wrapped = new Uint8Array(rows)
 
   let cx = 0
   let cy = 0
@@ -88,26 +95,37 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     }
   }
 
-  // Scroll the region [top, bottom) by `k` lines (positive = up).
+  // Scroll the region [top, bottom) by `k` lines (positive = up). The wrapped
+  // flags move with their rows so a soft-wrapped line that scrolls stays
+  // marked as continued.
   let scroll = (k: number, top = regionTop, bottom = regionBottom) => {
     let len = cols * (bottom - top)
     let off = cols * top
     if (k > 0) {
-      let shift = Math.min(k, bottom - top) * cols
+      let rows_ = Math.min(k, bottom - top)
+      let shift = rows_ * cols
       chars.copyWithin(off, off + shift, off + len)
       fg.copyWithin(off, off + shift, off + len)
       bg.copyWithin(off, off + shift, off + len)
       clearCells(off + len - shift, off + len)
+      wrapped.copyWithin(top, top + rows_, bottom)
+      wrapped.fill(0, bottom - rows_, bottom)
     } else if (k < 0) {
-      let shift = Math.min(-k, bottom - top) * cols
+      let rows_ = Math.min(-k, bottom - top)
+      let shift = rows_ * cols
       chars.copyWithin(off + shift, off, off + len - shift)
       fg.copyWithin(off + shift, off, off + len - shift)
       bg.copyWithin(off + shift, off, off + len - shift)
       clearCells(off, off + shift)
+      wrapped.copyWithin(top + rows_, top, bottom - rows_)
+      wrapped.fill(0, top, top + rows_)
     }
   }
 
-  let lineFeed = () => {
+  // `soft` marks the row being left as a wrap continuation (content overflowed
+  // the width). Set the flag before any scroll so it travels with the content.
+  let lineFeed = (soft = false) => {
+    wrapped[cy] = soft ? 1 : 0
     if (cy === regionBottom - 1) scroll(1)
     else if (cy < rows - 1) cy++
   }
@@ -116,7 +134,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     if (pendingWrap) {
       pendingWrap = false
       cx = 0
-      lineFeed()
+      lineFeed(true)
     }
     let i = cy * cols + cx
     chars[i] = cp
@@ -185,17 +203,19 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
         break
       case "J": {
         let i = cy * cols + cx
-        if (p0 === 0) clearCells(i, n)
-        else if (p0 === 1) clearCells(0, i + 1)
-        else clearCells(0, n)
+        if (p0 === 0) { clearCells(i, n); wrapped.fill(0, cy, rows) }
+        else if (p0 === 1) { clearCells(0, i + 1); wrapped.fill(0, 0, cy + 1) }
+        else { clearCells(0, n); wrapped.fill(0) }
         pendingWrap = false
         break
       }
       case "K": {
         let start = cy * cols
-        if (p0 === 0) clearCells(start + cx, start + cols)
+        // Erasing to (or past) end of line removes whatever overflowed, so the
+        // row no longer continues onto the next.
+        if (p0 === 0) { clearCells(start + cx, start + cols); wrapped[cy] = 0 }
         else if (p0 === 1) clearCells(start, start + cx + 1)
-        else clearCells(start, start + cols)
+        else { clearCells(start, start + cols); wrapped[cy] = 0 }
         pendingWrap = false
         break
       }
@@ -238,6 +258,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
             else if (p === 1049 || p === 47 || p === 1047) {
               // alternate screen approximated as clear-on-switch
               clearCells(0, n)
+              wrapped.fill(0)
               cx = 0
               cy = 0
             }
@@ -288,6 +309,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
           curFg = DEFAULT_FG; curBg = DEFAULT_BG; bold = false; reverse = false
           regionTop = 0; regionBottom = rows
           clearCells(0, n)
+          wrapped.fill(0)
           cx = 0; cy = 0
           cursorVisible = true
           break
@@ -337,28 +359,110 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
 
   let resize = (newCols: number, newRows: number) => {
     if (newCols === cols && newRows === rows) return
+
+    // 1. Collapse the grid back into logical lines. Soft-wrapped rows carry
+    //    their full width; the last row of each logical line is trimmed of
+    //    trailing default-background blanks (but never before the cursor, so a
+    //    cursor sitting in whitespace keeps its column). Each logical line is a
+    //    flat run of cells that will be re-wrapped at the new width.
+    type Cell = { ch: number; fg: number; bg: number }
+
+    // Blank rows below the last content row (and below the cursor) are just
+    // empty screen space, not lines to preserve - collapsing them would inflate
+    // the reflowed height and push real content off the top. Find the last row
+    // worth keeping; blank rows *between* content stay (they sit above it).
+    let lastRow = cy
+    for (let yy = 0; yy < rows; yy++) {
+      for (let x = 0; x < cols; x++) {
+        let i = yy * cols + x
+        if (!(chars[i] === 0x20 && bg[i] === DEFAULT_BG)) { lastRow = Math.max(lastRow, yy); break }
+      }
+    }
+
+    let lines: Cell[][] = []
+    let cursorLine = 0
+    let cursorOffset = 0
+    let y = 0
+    while (y <= lastRow) {
+      let line: Cell[] = []
+      while (true) {
+        let soft = wrapped[y] === 1 && y < lastRow
+        let rowStart = y * cols
+        let used = cols
+        if (!soft) {
+          used = 0
+          for (let x = 0; x < cols; x++) {
+            let i = rowStart + x
+            if (!(chars[i] === 0x20 && bg[i] === DEFAULT_BG)) used = x + 1
+          }
+        }
+        if (y === cy) {
+          if (!soft) used = Math.max(used, cx)
+          cursorLine = lines.length
+          cursorOffset = line.length + cx
+        }
+        for (let x = 0; x < used; x++) {
+          let i = rowStart + x
+          line.push({ ch: chars[i], fg: fg[i], bg: bg[i] })
+        }
+        y++
+        if (!soft) break
+      }
+      lines.push(line)
+    }
+
+    // 2. Re-wrap every logical line at the new width, recording where the
+    //    cursor lands and which produced rows are soft continuations.
+    let outRows: Cell[][] = []
+    let outWrapped: number[] = []
+    let curRow = 0
+    let curCol = 0
+    for (let li = 0; li < lines.length; li++) {
+      let cells = lines[li]
+      let startRow = outRows.length
+      if (cells.length === 0) {
+        outRows.push([])
+        outWrapped.push(0)
+      } else {
+        for (let off = 0; off < cells.length; off += newCols) {
+          outRows.push(cells.slice(off, off + newCols))
+          outWrapped.push(off + newCols < cells.length ? 1 : 0)
+        }
+      }
+      if (li === cursorLine) {
+        curRow = startRow + Math.floor(cursorOffset / newCols)
+        curCol = cursorOffset % newCols
+      }
+    }
+
+    // 3. Blit the reflowed rows into the new grid. If they overflow the new
+    //    height, keep the bottom (most recent) rows - there is no scrollback,
+    //    so older lines fall off the top as they would while running.
     let newChars = new Uint32Array(newCols * newRows).fill(0x20)
     let newFg = new Uint32Array(newCols * newRows).fill(DEFAULT_FG)
     let newBg = new Uint32Array(newCols * newRows).fill(DEFAULT_BG)
-    let cc = Math.min(cols, newCols)
-    let rr = Math.min(rows, newRows)
-    for (let y = 0; y < rr; y++) {
-      let src = y * cols
-      let dst = y * newCols
-      for (let x = 0; x < cc; x++) {
-        newChars[dst + x] = chars[src + x]
-        newFg[dst + x] = fg[src + x]
-        newBg[dst + x] = bg[src + x]
+    let newWrapped = new Uint8Array(newRows)
+    let firstRow = Math.max(0, outRows.length - newRows)
+    for (let ry = 0; firstRow + ry < outRows.length && ry < newRows; ry++) {
+      let src = outRows[firstRow + ry]
+      let dst = ry * newCols
+      for (let x = 0; x < src.length && x < newCols; x++) {
+        newChars[dst + x] = src[x].ch
+        newFg[dst + x] = src[x].fg
+        newBg[dst + x] = src[x].bg
       }
+      newWrapped[ry] = outWrapped[firstRow + ry]
     }
+
     chars = newChars
     fg = newFg
     bg = newBg
+    wrapped = newWrapped
     cols = newCols
     rows = newRows
     n = cols * rows
-    cx = Math.min(cx, cols - 1)
-    cy = Math.min(cy, rows - 1)
+    cx = Math.max(0, Math.min(curCol, cols - 1))
+    cy = Math.max(0, Math.min(curRow - firstRow, rows - 1))
     savedX = Math.min(savedX, cols - 1)
     savedY = Math.min(savedY, rows - 1)
     regionTop = 0

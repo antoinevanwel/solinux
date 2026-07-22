@@ -26,6 +26,8 @@ import {
   destroyTexture,
 } from "@solidrt/core/gpu"
 
+import { registerDebug } from "srt:dev"
+
 import { bootLinux, loadImages, type LinuxVM, type VMImages } from "./vm"
 import { createScreen, DEFAULT_BG, type Screen } from "./term"
 
@@ -239,6 +241,22 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   vm = bootLinux(untrack(() => props.images), { onOutput: (bytes) => screen.write(bytes) })
   vm.resize(curCols, curRows)
 
+  // Dev-only console access for the MCP tools: `type` feeds bytes to the
+  // guest tty ("\n" to run), `read` returns the visible screen as text.
+  registerDebug("type", (args?: { text?: string }) => {
+    if (args?.text) vm.input(args.text)
+  })
+  registerDebug("read", () => {
+    let lines: string[] = []
+    for (let y = 0; y < curRows; y++) {
+      let row = ""
+      for (let x = 0; x < curCols; x++)
+        row += String.fromCharCode(screen.chars[y * curCols + x] || 0x20)
+      lines.push(row.trimEnd())
+    }
+    return lines.join("\n").replace(/\n+$/, "")
+  })
+
   let shaderId = createShader(
     TERMINAL_FRAG,
     curCols * cw,
@@ -307,15 +325,17 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   }
 
   // Drive the VM from the frame loop: while the guest is busy give it up to
-  // ~8ms of wall time per frame in bounded slices; when it sleeps this costs
-  // almost nothing. Console output lands in `screen` during vm.step.
+  // ~12ms of wall time per frame in bounded slices; when it sleeps this costs
+  // almost nothing. Console output lands in `screen` during vm.step. The
+  // budget matters for more than feel: TLS servers give a handshake ~15s
+  // before hanging up, and the guest's crypto has to fit inside that.
   let lastBlink = true
   onFrame((_ms, frame) => {
     let t0 = Date.now()
     let delay = 0
     do {
       delay = vm.step(2_000_000)
-    } while (delay === 0 && Date.now() - t0 < 8)
+    } while (delay === 0 && Date.now() - t0 < 12)
 
     let blink = frame % 75 < 45
     if (screen.dirty || blink !== lastBlink) {

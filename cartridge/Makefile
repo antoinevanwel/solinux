@@ -108,10 +108,10 @@ $(ASSETS)/root-alpine.bin: $(BUILD)/alpine-minirootfs.tar.gz \
 		mke2fs -q -t ext2 -F -d $(BUILD)/alpine-root $@ $(ALPINE_IMG_MB)m'
 	@echo "built $@"
 
-$(ASSETS)/vm.wasm: vm.c $(TEMU_SRC)/riscv_cpu.c
+$(ASSETS)/vm.wasm: vm.c net.c net.h $(TEMU_SRC)/riscv_cpu.c
 	@command -v $(EMCC) >/dev/null 2>&1 || { echo 'error: emcc not on PATH (export PATH="/usr/lib/emscripten:$$PATH")'; exit 1; }
 	@mkdir -p $(ASSETS)
-	$(EMCC) $(EMFLAGS) vm.c \
+	$(EMCC) $(EMFLAGS) vm.c net.c \
 		$(addprefix $(TEMU_SRC)/, $(TEMU_SRCS)) \
 		$(TEMU_SRC)/riscv_cpu.c \
 		-o $(ASSETS)/vm.wasm

@@ -1,8 +1,13 @@
 // Boot-check harness: runs ../assets/vm.wasm under Bun's WebAssembly (NOT
 // flux) to prove the cartridge boots Linux and reaches an interactive shell.
+// Networking is live: net.c's socket imports are serviced with Bun sockets,
+// so a PROBE can exercise DNS/TCP against the real internet.
 // Usage:
 //   bun harness.ts [seconds]
+//   PROBE='wget -qO- http://example.com' bun harness.ts 120
 // Exits 0 once the shell answers `uname -a`, 1 on timeout.
+
+import { createNetHost, type NetBackend, type NetVM } from "../src/nethost"
 
 const budgetSeconds = Number(process.argv[2] ?? 60)
 
@@ -53,6 +58,47 @@ const wasi = {
     return 0
   },
 }
+
+// Bun sockets behind the shuttle's backend interface (the app uses flux:net).
+const bunBackend: NetBackend = {
+  tcpConnect: (host, port, h) =>
+    new Promise((resolve, reject) => {
+      Bun.connect({
+        hostname: host,
+        port,
+        socket: {
+          open(socket) {
+            resolve({
+              write: (d) => void socket.write(d),
+              close: () => socket.end(),
+            })
+          },
+          data: (_socket, d) => h.data(new Uint8Array(d)),
+          close: () => h.close(),
+          error: () => h.close(),
+          connectError: (_socket, e) => reject(e),
+        },
+      }).catch(reject)
+    }),
+  udpOpen: async (onData) => {
+    const sock = await Bun.udpSocket({
+      socket: { data: (_s: unknown, buf: Uint8Array) => onData(new Uint8Array(buf)) },
+    })
+    return {
+      send: (d, host, port) => void sock.send(d, port, host),
+      close: () => sock.close(),
+    }
+  },
+}
+
+const netVm: NetVM = {
+  call: (name, ...args) => (inst.exports as any)[name](...args) as number,
+  alloc: (len) => (inst.exports as any).vm_alloc(len) as number,
+  free: (ptr) => void (inst.exports as any).vm_free(ptr),
+  write: (ptr, data) => mem().set(data, ptr),
+  read: (ptr, len) => mem().slice(ptr, ptr + len),
+}
+Object.assign(env, createNetHost(() => netVm, bunBackend, { log: (m) => console.error(m) }))
 
 const module = await WebAssembly.compile(wasmBytes)
 inst = await WebAssembly.instantiate(module, { env, wasi_snapshot_preview1: wasi })
@@ -106,7 +152,9 @@ while (Date.now() < deadline) {
     console.error("\n[harness] shell is interactive; boot OK")
     process.exit(0)
   }
-  if (delay > 0) await Bun.sleep(Math.min(delay, 10))
+  // Always yield: socket callbacks (connects, inbound data) must get the
+  // event loop even while the guest is compute-busy (delay 0).
+  await Bun.sleep(delay > 0 ? Math.min(delay, 10) : 0)
 }
 console.error("\n[harness] timeout without reaching a shell")
 process.exit(1)

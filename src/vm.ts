@@ -3,7 +3,8 @@
 //
 // The module is self-contained (emcc standalone build); its imports are
 // host_console_write (guest tty output, fired synchronously during step()),
-// and WASI/libc odds and ends serviced or stubbed here.
+// the net.c socket imports (host_tcp_*/host_udp_*, serviced with flux:net
+// via the nethost shuttle), and WASI/libc odds and ends stubbed here.
 //
 // The wasm module and boot images ship as storage files under assets/
 // (built by cartridge/Makefile), loaded here at startup - they are far too
@@ -11,6 +12,9 @@
 
 import { Module } from "flux:wasm"
 import { file } from "flux:fs"
+
+import { createNetHost, type NetVM } from "./nethost"
+import { fluxNetBackend } from "./net"
 
 export type VMImages = {
   wasm: Uint8Array
@@ -70,6 +74,21 @@ export function bootLinux(images: VMImages, opts: LinuxVMOptions): LinuxVM {
       opts.onOutput(inst.readMemory(ptr, len)),
     emscripten_notify_memory_growth: () => {},
   }
+
+  // net.c's socket imports, serviced with flux:net. `inst` is late-bound:
+  // the shuttle only touches it from import calls and async callbacks, by
+  // which point it is assigned (readMemory/writeMemory copy, never alias).
+  let netVm: NetVM = {
+    call: (name, ...args) => inst.call(name, ...args) as number,
+    alloc: (len) => inst.call("vm_alloc", len) as number,
+    free: (ptr) => void inst.call("vm_free", ptr),
+    write: (ptr, data) => inst.writeMemory(ptr, data),
+    read: (ptr, len) => inst.readMemory(ptr, len),
+  }
+  Object.assign(
+    env,
+    createNetHost(() => netVm, fluxNetBackend(), { log: (m) => console.log(m) }),
+  )
 
   let wasi: Record<string, (...args: any[]) => any> = {
     // Guest RTC (CLOCK_MONOTONIC / CLOCK_REALTIME both fine as wall time).
@@ -132,7 +151,9 @@ export function bootLinux(images: VMImages, opts: LinuxVMOptions): LinuxVM {
   let cmdline = enc.encode(opts.cmdline ?? "console=hvc0 root=/dev/vda rw")
   let cptr = inst.call("vm_alloc", cmdline.length)
   inst.writeMemory(cptr, cmdline)
-  let rc = inst.call("vm_boot", opts.ramMb ?? 128, cptr, cmdline.length)
+  // 256MB: 128 boots fine but apk's package world + fork()ing install
+  // triggers OOM during `apk add` (seen as "fork: Out of memory").
+  let rc = inst.call("vm_boot", opts.ramMb ?? 256, cptr, cmdline.length)
   inst.call("vm_free", cptr)
   if (rc !== 0) throw new Error("vm_boot failed: " + rc)
 

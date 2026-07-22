@@ -9,3 +9,13 @@ mount -t tmpfs -o nosuid,nodev tmpfs /dev/shm
 mount -t tmpfs -o nosuid,nodev tmpfs /tmp
 mount -t tmpfs -o nosuid,nodev tmpfs /run
 hostname -F /etc/hostname
+
+# eth0 to the cartridge's NAT gateway (see cartridge/net.c): fixed slirp
+# addressing, no DHCP client needed. DNS at 10.0.2.3 is forwarded to a real
+# resolver by the host.
+ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
+route add default gw 10.0.2.2
+echo "nameserver 10.0.2.3" > /etc/resolv.conf
+# No RTC in this machine: fetch wall time from the gateway's RFC 868 TIME
+# service (net.c answers on 10.0.2.2:37) so TLS certificate validation works.
+rdate 10.0.2.2 > /dev/null 2>&1
