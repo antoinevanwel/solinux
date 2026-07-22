@@ -17,6 +17,11 @@ export type Screen = {
   // set on any visible change; consumer clears it after repainting
   dirty: boolean
   write(bytes: Uint8Array): void
+  // Resize the grid in place, keeping the cursor, colors, parser state and
+  // the visible cells that still fit. Preserving the internal cursor is what
+  // lets the guest's post-SIGWINCH redraw (CR + prompt + erase-below) land on
+  // the right row instead of wiping the screen from the top.
+  resize(cols: number, rows: number): void
 }
 
 export const DEFAULT_FG = 0xd8dee9
@@ -330,6 +335,45 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     screen.cursorVisible = cursorVisible
   }
 
+  let resize = (newCols: number, newRows: number) => {
+    if (newCols === cols && newRows === rows) return
+    let newChars = new Uint32Array(newCols * newRows).fill(0x20)
+    let newFg = new Uint32Array(newCols * newRows).fill(DEFAULT_FG)
+    let newBg = new Uint32Array(newCols * newRows).fill(DEFAULT_BG)
+    let cc = Math.min(cols, newCols)
+    let rr = Math.min(rows, newRows)
+    for (let y = 0; y < rr; y++) {
+      let src = y * cols
+      let dst = y * newCols
+      for (let x = 0; x < cc; x++) {
+        newChars[dst + x] = chars[src + x]
+        newFg[dst + x] = fg[src + x]
+        newBg[dst + x] = bg[src + x]
+      }
+    }
+    chars = newChars
+    fg = newFg
+    bg = newBg
+    cols = newCols
+    rows = newRows
+    n = cols * rows
+    cx = Math.min(cx, cols - 1)
+    cy = Math.min(cy, rows - 1)
+    savedX = Math.min(savedX, cols - 1)
+    savedY = Math.min(savedY, rows - 1)
+    regionTop = 0
+    regionBottom = rows // full screen; the guest reprograms any scroll region
+    pendingWrap = false
+    screen.cols = cols
+    screen.rows = rows
+    screen.chars = chars
+    screen.fg = fg
+    screen.bg = bg
+    screen.cursorX = cx
+    screen.cursorY = cy
+    screen.dirty = true
+  }
+
   screen = {
     cols,
     rows,
@@ -341,6 +385,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     cursorVisible: true,
     dirty: true,
     write,
+    resize,
   }
   return screen
 }

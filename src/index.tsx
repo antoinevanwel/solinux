@@ -2,7 +2,7 @@
 // a real kernel + BusyBox rootfs; the guest tty renders through the GPU cell
 // grid from the solidrt-open terminal example (font atlas + one shader pass).
 
-import { createMemo } from "solid-js"
+import { createMemo, createEffect, onCleanup } from "solid-js"
 import {
   render,
   onLayout,
@@ -18,11 +18,14 @@ import {
   captureSnapshot,
   readTexture,
   createTexture,
-  createMutableTexture,
-  createShader,
   uploadTexture,
   destroyTexture,
 } from "@solidrt/core/gpu"
+// The grid's data textures and shader are rebuilt on every window resize, so
+// use the raw flux:gpu primitives (no reactive auto-cleanup): their disposal
+// is managed by hand against the current grid rather than stacked on the
+// component owner across rebuilds.
+import { createMutableTexture, createShader } from "flux:gpu"
 
 import { bootLinux, loadImages, type LinuxVM, type VMImages } from "./vm"
 import { createScreen, DEFAULT_BG, type Screen } from "./term"
@@ -206,41 +209,105 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   let cw = atlas.cellW
   let ch = atlas.cellH
 
-  // Size the grid to the window once at boot (the guest learns it via the
-  // virtio console winsize event).
-  let win = untrack(() => windowSize())
-  let scale = untrack(() => displayScale())
-  // Floors guard against degenerate window sizes only; they must stay small
-  // enough that a phone in portrait never gets a grid wider than its window.
-  let cols = Math.min(200, Math.max(20, Math.floor((win.width * scale - 24) / cw)))
-  let rows = Math.min(80, Math.max(10, Math.floor((win.height * scale - 24) / ch)))
-  let n = cols * rows
+  // Character-cell grid sized to the window. Quantized to whole cells, so
+  // each memo only notifies when the column/row COUNT actually changes - a
+  // sub-cell drag produces no churn - and that transition is what drives a
+  // rebuild. The floors guard degenerate sizes only; keep them small enough
+  // that a phone in portrait never gets a grid wider than its window.
+  let cols = createMemo(() =>
+    Math.min(200, Math.max(20, Math.floor((windowSize().width * displayScale() - 24) / cw))),
+  )
+  let rows = createMemo(() =>
+    Math.min(80, Math.max(10, Math.floor((windowSize().height * displayScale() - 24) / ch))),
+  )
 
-  let vm: LinuxVM
-  let screen: Screen = createScreen(cols, rows, (s) => vm.input(s))
-  vm = bootLinux(untrack(() => props.images), { onOutput: (bytes) => screen.write(bytes) })
-  vm.resize(cols, rows)
-
-  // Per-cell state as three RGBA8 data textures, one texel per cell.
+  // Current grid state. Rebuilt in place on resize (the effect below); the
+  // render loop and repaint close over these mutable bindings, not a snapshot.
+  let curCols = untrack(cols)
+  let curRows = untrack(rows)
+  let n = curCols * curRows
   let glyphBuf = new Uint8Array(n * 4)
   let fgBuf = new Uint8Array(n * 4)
   let bgBuf = new Uint8Array(n * 4)
-  let glyphTex = createMutableTexture(glyphBuf, cols, rows)
-  let fgTex = createMutableTexture(fgBuf, cols, rows)
-  let bgTex = createMutableTexture(bgBuf, cols, rows)
+  let glyphTex = createMutableTexture(glyphBuf, curCols, curRows)
+  let fgTex = createMutableTexture(fgBuf, curCols, curRows)
+  let bgTex = createMutableTexture(bgBuf, curCols, curRows)
 
-  let shaderId = createShader(
-    TERMINAL_FRAG,
-    cols * cw,
-    rows * ch,
-    { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols, tick: 0 },
-    { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
+  let vm: LinuxVM
+  let screen: Screen = createScreen(curCols, curRows, (s) => vm.input(s))
+  vm = bootLinux(untrack(() => props.images), { onOutput: (bytes) => screen.write(bytes) })
+  vm.resize(curCols, curRows)
+
+  // `liveShader` mirrors the current shader id so the resize effect and
+  // cleanup can dispose it without a reactive read (which strict mode flags);
+  // the signal only drives the <texture> element. makeShader closes over the
+  // current grid bindings, so it always builds at the live size.
+  let makeShader = () =>
+    createShader(
+      TERMINAL_FRAG,
+      curCols * cw,
+      curRows * ch,
+      { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols, tick: 0 },
+      { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
+    )
+  let liveShader = makeShader()
+  let [shaderId, setShaderId] = createSignal(liveShader)
+
+  // On a column/row-count change: resize the terminal model in place, rebuild
+  // the cell buffers/data textures/shader at the new size, repaint, then tell
+  // the guest its console resized and dispose the old GPU resources. The VM
+  // keeps running - only the display grid changes, so no reboot.
+  createEffect(
+    () => [cols(), rows()] as const,
+    ([c, r]) => {
+      if (c === curCols && r === curRows) return
+      let oldGlyph = glyphTex
+      let oldFg = fgTex
+      let oldBg = bgTex
+      let oldShader = liveShader
+
+      curCols = c
+      curRows = r
+      n = c * r
+      glyphBuf = new Uint8Array(n * 4)
+      fgBuf = new Uint8Array(n * 4)
+      bgBuf = new Uint8Array(n * 4)
+      glyphTex = createMutableTexture(glyphBuf, c, r)
+      fgTex = createMutableTexture(fgBuf, c, r)
+      bgTex = createMutableTexture(bgBuf, c, r)
+
+      screen.resize(c, r)
+
+      liveShader = makeShader()
+      setShaderId(liveShader)
+
+      // Paint the resized content into the new textures now, instead of
+      // waiting for the demand-gated frame loop (which may not run while the
+      // guest is idle and would leave the freshly-created shader blank).
+      repaint(true)
+
+      vm.resize(c, r)
+
+      destroyTexture(oldShader)
+      destroyTexture(oldGlyph)
+      destroyTexture(oldFg)
+      destroyTexture(oldBg)
+    },
   )
+
+  // The grid resources come from the raw flux:gpu primitives (no owner-scoped
+  // auto-free), so release the current live set when the terminal unmounts.
+  onCleanup(() => {
+    destroyTexture(liveShader)
+    destroyTexture(glyphTex)
+    destroyTexture(fgTex)
+    destroyTexture(bgTex)
+  })
 
   let [tick, setTick] = createSignal(0)
 
   let repaint = (cursorOn: boolean) => {
-    let ci = screen.cursorVisible && cursorOn ? screen.cursorY * cols + screen.cursorX : -1
+    let ci = screen.cursorVisible && cursorOn ? screen.cursorY * curCols + screen.cursorX : -1
     for (let i = 0; i < n; i++) {
       let fg = screen.fg[i]
       let bg = screen.bg[i]
@@ -317,10 +384,10 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
       onTextInput={(e) => vm.input(e.text)}
     >
       <texture
-        src={shaderId}
+        src={shaderId()}
         params={{ tick: tick() }}
-        width={(cols * cw) / displayScale()}
-        height={(rows * ch) / displayScale()}
+        width={(cols() * cw) / displayScale()}
+        height={(rows() * ch) / displayScale()}
       />
     </view>
   )
