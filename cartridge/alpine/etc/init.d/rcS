@@ -1,0 +1,11 @@
+#!/bin/sh
+# Pseudo-filesystems the kernel doesn't mount itself (devtmpfs is
+# auto-mounted by the kernel before init runs).
+mount -t proc -o nodev,nosuid,noexec proc /proc
+mount -t sysfs -o nodev,nosuid,noexec sysfs /sys
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o nosuid,noexec devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev tmpfs /dev/shm
+mount -t tmpfs -o nosuid,nodev tmpfs /tmp
+mount -t tmpfs -o nosuid,nodev tmpfs /run
+hostname -F /etc/hostname

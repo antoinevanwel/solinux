@@ -1,0 +1,21 @@
+{
+  "name": "linux",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "srt run src/index.tsx",
+    "server": "srt server",
+    "client": "srt client",
+    "android": "srt client --android"
+  },
+  "dependencies": {
+    "@solidrt/core": "0.0.34",
+    "@solidrt/components": "0.0.34",
+    "solid-js": "2.0.0-beta.20"
+  },
+  "devDependencies": {
+    "@solidrt/cli": "0.0.34",
+    "@solidrt/flux-types": "0.0.34",
+    "typescript": "^7"
+  }
+}

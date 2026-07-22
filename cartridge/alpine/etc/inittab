@@ -1,0 +1,7 @@
+# TinyEMU guest inittab. The minirootfs has no openrc (the stock inittab's
+# sysinit targets), just busybox: mount pseudo-filesystems, then keep a root
+# login shell on the virtio console (hvc0).
+::sysinit:/etc/init.d/rcS
+hvc0::respawn:-/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
