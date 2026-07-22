@@ -2,7 +2,7 @@
 // a real kernel + BusyBox rootfs; the guest tty renders through the GPU cell
 // grid from the solidrt-open terminal example (font atlas + one shader pass).
 
-import { createMemo, createEffect, onCleanup } from "solid-js"
+import { createMemo, createEffect } from "solid-js"
 import {
   render,
   onLayout,
@@ -18,14 +18,13 @@ import {
   captureSnapshot,
   readTexture,
   createTexture,
+  createMutableTexture,
+  createShader,
   uploadTexture,
+  resizeTexture,
+  setShaderSize,
   destroyTexture,
 } from "@solidrt/core/gpu"
-// The grid's data textures and shader are rebuilt on every window resize, so
-// use the raw flux:gpu primitives (no reactive auto-cleanup): their disposal
-// is managed by hand against the current grid rather than stacked on the
-// component owner across rebuilds.
-import { createMutableTexture, createShader } from "flux:gpu"
 
 import { bootLinux, loadImages, type LinuxVM, type VMImages } from "./vm"
 import { createScreen, DEFAULT_BG, type Screen } from "./term"
@@ -221,8 +220,10 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
     Math.min(80, Math.max(10, Math.floor((windowSize().height * displayScale() - 24) / ch))),
   )
 
-  // Current grid state. Rebuilt in place on resize (the effect below); the
-  // render loop and repaint close over these mutable bindings, not a snapshot.
+  // Current grid size and cell buffers; the render loop and repaint close
+  // over these mutable bindings. The GPU ids below are stable for the
+  // component's whole life (resizes happen in place), so the owner-scoped
+  // auto-free from @solidrt/core covers disposal - no manual cleanup.
   let curCols = untrack(cols)
   let curRows = untrack(rows)
   let n = curCols * curRows
@@ -238,71 +239,43 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   vm = bootLinux(untrack(() => props.images), { onOutput: (bytes) => screen.write(bytes) })
   vm.resize(curCols, curRows)
 
-  // `liveShader` mirrors the current shader id so the resize effect and
-  // cleanup can dispose it without a reactive read (which strict mode flags);
-  // the signal only drives the <texture> element. makeShader closes over the
-  // current grid bindings, so it always builds at the live size.
-  let makeShader = () =>
-    createShader(
-      TERMINAL_FRAG,
-      curCols * cw,
-      curRows * ch,
-      { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols, tick: 0 },
-      { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
-    )
-  let liveShader = makeShader()
-  let [shaderId, setShaderId] = createSignal(liveShader)
+  let shaderId = createShader(
+    TERMINAL_FRAG,
+    curCols * cw,
+    curRows * ch,
+    { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols, tick: 0 },
+    { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
+  )
 
-  // On a column/row-count change: resize the terminal model in place, rebuild
-  // the cell buffers/data textures/shader at the new size, repaint, then tell
-  // the guest its console resized and dispose the old GPU resources. The VM
-  // keeps running - only the display grid changes, so no reboot.
+  // On a column/row-count change: resize the terminal model and the GPU
+  // resources in place (same ids, so the <texture> element and the shader's
+  // sampler bindings are untouched), repaint, then tell the guest its console
+  // resized. The VM keeps running - only the display grid changes, no reboot.
   createEffect(
     () => [cols(), rows()] as const,
     ([c, r]) => {
       if (c === curCols && r === curRows) return
-      let oldGlyph = glyphTex
-      let oldFg = fgTex
-      let oldBg = bgTex
-      let oldShader = liveShader
-
       curCols = c
       curRows = r
       n = c * r
       glyphBuf = new Uint8Array(n * 4)
       fgBuf = new Uint8Array(n * 4)
       bgBuf = new Uint8Array(n * 4)
-      glyphTex = createMutableTexture(glyphBuf, c, r)
-      fgTex = createMutableTexture(fgBuf, c, r)
-      bgTex = createMutableTexture(bgBuf, c, r)
+      resizeTexture(glyphTex, glyphBuf, c, r)
+      resizeTexture(fgTex, fgBuf, c, r)
+      resizeTexture(bgTex, bgBuf, c, r)
 
       screen.resize(c, r)
+      setShaderSize(shaderId, c * cw, r * ch)
 
-      liveShader = makeShader()
-      setShaderId(liveShader)
-
-      // Paint the resized content into the new textures now, instead of
-      // waiting for the demand-gated frame loop (which may not run while the
-      // guest is idle and would leave the freshly-created shader blank).
+      // Paint the resized content now, instead of waiting for the
+      // demand-gated frame loop (which may not run while the guest is idle
+      // and would leave the resized grid blank).
       repaint(true)
 
       vm.resize(c, r)
-
-      destroyTexture(oldShader)
-      destroyTexture(oldGlyph)
-      destroyTexture(oldFg)
-      destroyTexture(oldBg)
     },
   )
-
-  // The grid resources come from the raw flux:gpu primitives (no owner-scoped
-  // auto-free), so release the current live set when the terminal unmounts.
-  onCleanup(() => {
-    destroyTexture(liveShader)
-    destroyTexture(glyphTex)
-    destroyTexture(fgTex)
-    destroyTexture(bgTex)
-  })
 
   let [tick, setTick] = createSignal(0)
 
@@ -384,7 +357,7 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
       onTextInput={(e) => vm.input(e.text)}
     >
       <texture
-        src={shaderId()}
+        src={shaderId}
         params={{ tick: tick() }}
         width={(cols() * cw) / displayScale()}
         height={(rows() * ch) / displayScale()}
