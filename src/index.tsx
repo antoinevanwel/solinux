@@ -27,6 +27,7 @@ import {
 } from "@solidrt/core/gpu"
 
 import { registerDebug } from "srt:dev"
+import { file, dir } from "flux:fs"
 
 import { bootLinux, loadImages, type LinuxVM, type VMImages } from "./vm"
 import { createScreen, DEFAULT_BG, type Screen } from "./term"
@@ -36,7 +37,7 @@ import { TERMINAL_FRAG } from "./shaders/terminal-frag"
 // every platform; a literal family name silently falls back to the default
 // sans where it is missing (Android), which breaks the fixed-cell grid.
 let FONT = "mono"
-let FONT_SIZE = 13
+let FONT_SIZE = 14
 let FIRST = 0x20
 let LAST = 0x7e
 let COUNT = LAST - FIRST + 1
@@ -55,11 +56,96 @@ type Atlas = {
   count: number
 }
 
+// The baked atlas before it becomes a GPU texture: the raw RGBA pixels plus
+// the geometry needed to slice them back into glyph cells. This is what gets
+// persisted to disk and reconstituted on the next launch.
+type AtlasData = {
+  data: Uint8Array
+  atlasW: number
+  atlasH: number
+  cellW: number
+  cellH: number
+  cols: number
+  first: number
+  count: number
+}
+
+const ATLAS_CACHE_PATH = `atlas-font${FONT_SIZE}.bin`
+const ATLAS_MAGIC = 0x41544c53 // "ATLS"
+const ATLAS_VERSION = 1
+const ATLAS_HEADER_BYTES = 36
+
+// Serialize an atlas as a fixed little-endian header (magic, version, and the
+// seven geometry fields) followed by the raw RGBA pixels. Little-endian and
+// self-describing so the file is portable and self-validating on load.
+function encodeAtlas(d: AtlasData): Uint8Array {
+  let out = new Uint8Array(ATLAS_HEADER_BYTES + d.data.length)
+  let dv = new DataView(out.buffer)
+  dv.setUint32(0, ATLAS_MAGIC, true)
+  dv.setUint32(4, ATLAS_VERSION, true)
+  dv.setUint32(8, d.atlasW, true)
+  dv.setUint32(12, d.atlasH, true)
+  dv.setUint32(16, d.cellW, true)
+  dv.setUint32(20, d.cellH, true)
+  dv.setUint32(24, d.cols, true)
+  dv.setUint32(28, d.first, true)
+  dv.setUint32(32, d.count, true)
+  out.set(d.data, ATLAS_HEADER_BYTES)
+  return out
+}
+
+// Parse a cache file back into AtlasData, returning undefined on any mismatch
+// (wrong magic/version, truncated, or a pixel length that disagrees with the
+// header) so a corrupt or outdated cache falls back to a rebuild.
+function decodeAtlas(bytes: Uint8Array): AtlasData | undefined {
+  if (bytes.length < ATLAS_HEADER_BYTES) return undefined
+  let dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (dv.getUint32(0, true) !== ATLAS_MAGIC || dv.getUint32(4, true) !== ATLAS_VERSION)
+    return undefined
+  let atlasW = dv.getUint32(8, true)
+  let atlasH = dv.getUint32(12, true)
+  let data = bytes.subarray(ATLAS_HEADER_BYTES)
+  if (data.length !== atlasW * atlasH * 4) return undefined
+  return {
+    data,
+    atlasW,
+    atlasH,
+    cellW: dv.getUint32(16, true),
+    cellH: dv.getUint32(20, true),
+    cols: dv.getUint32(24, true),
+    first: dv.getUint32(28, true),
+    count: dv.getUint32(32, true),
+  }
+}
+
+// Read the cached atlas, or undefined if it is absent or unusable.
+async function loadAtlasData(): Promise<AtlasData | undefined> {
+  let f = file(ATLAS_CACHE_PATH)
+  if (!(await f.exists())) return undefined
+  return decodeAtlas(await f.bytes())
+}
+
+// Persist a freshly baked atlas for the next launch. Best-effort: creates the
+// cache dir first (write() does not make parents).
+async function saveAtlasData(d: AtlasData): Promise<void> {
+  await dir(".srt-data").create()
+  await file(ATLAS_CACHE_PATH).write(encodeAtlas(d))
+}
+
+// Upload baked atlas pixels to the GPU and package them as a ready-to-use
+// Atlas. The texture is intentionally ownerless (created off a promise tick),
+// so it lives for the whole app run rather than being freed when the builder
+// unmounts.
+function atlasToTexture(d: AtlasData): Atlas {
+  let id = createTexture(d.data, d.atlasW, d.atlasH)
+  return { id, cellW: d.cellW, cellH: d.cellH, cols: d.cols, first: d.first, count: d.count }
+}
+
 // ---------------------------------------------------------------------------
 // Font atlas baked from SolidRT's own text renderer (see the terminal example
 // in solidrt-open for the technique).
 // ---------------------------------------------------------------------------
-function AtlasBuilder(props: { onReady: (atlas: Atlas) => void }) {
+function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
   let cell = measureText("M", { fontFamily: FONT, fontSize: FONT_SIZE })
   let cellW = Math.ceil(cell.width)
   let cellH = Math.ceil(cell.height)
@@ -97,8 +183,16 @@ function AtlasBuilder(props: { onReady: (atlas: Atlas) => void }) {
           destroyTexture(snaps[i].id)
         }
 
-        let id = createTexture(atlas, atlasW, atlasH)
-        props.onReady({ id, cellW: pw, cellH: ph, cols: ATLAS_COLS, first: FIRST, count: COUNT })
+        props.onReady({
+          data: atlas,
+          atlasW,
+          atlasH,
+          cellW: pw,
+          cellH: ph,
+          cols: ATLAS_COLS,
+          first: FIRST,
+          count: COUNT,
+        })
       })
       .catch((e) => console.log(`[atlas] failed: ${e}`))
   })
@@ -374,12 +468,33 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
 
 function App() {
   let [atlas, setAtlas] = createSignal<Atlas | undefined>(undefined)
+  // Bake the atlas only when the cache lookup comes up empty; this flips true
+  // to mount the builder, and back to nothing once it hands the atlas over.
+  let [building, setBuilding] = createSignal(false)
   // The VM images live in assets/ as storage files; fetch them while the
-  // atlas bakes.
+  // atlas loads or bakes.
   let [images, setImages] = createSignal<VMImages | undefined>(undefined)
   loadImages()
     .then(setImages)
     .catch((e) => console.log(`[vm] asset load failed: ${e}`))
+
+  // Prefer the on-disk atlas; only fall back to baking (via AtlasBuilder) when
+  // it is missing or unreadable. Baking needs the render tree, so it cannot
+  // happen here - flip `building` and let the builder call back.
+  loadAtlasData()
+    .then((d) => (d ? setAtlas(atlasToTexture(d)) : setBuilding(true)))
+    .catch((e) => {
+      console.log(`[atlas] cache load failed, rebaking: ${e}`)
+      setBuilding(true)
+    })
+
+  // Persist the freshly baked atlas for next launch, then use it this run.
+  let onBaked = (d: AtlasData) => {
+    setBuilding(false)
+    saveAtlasData(d).catch((e) => console.log(`[atlas] cache write failed: ${e}`))
+    setAtlas(atlasToTexture(d))
+  }
+
   // Boot only once the images arrived and the window has a real size; the
   // memo keeps later resizes from remounting (and thus rebooting) the VM.
   let ready = createMemo(() => !!atlas() && !!images() && windowSize().width > 0)
@@ -387,10 +502,12 @@ function App() {
   return (
     <window alignItems="center" justifyContent="center">
       <d-rect color="#05070a" />
-      {!atlas() ? (
-        <AtlasBuilder onReady={setAtlas} />
-      ) : ready() ? (
-        <LinuxTerminal atlas={atlas()!} images={images()!} />
+      {atlas() ? (
+        ready() ? (
+          <LinuxTerminal atlas={atlas()!} images={images()!} />
+        ) : undefined
+      ) : building() ? (
+        <AtlasBuilder onReady={onBaked} />
       ) : undefined}
     </window>
   )
