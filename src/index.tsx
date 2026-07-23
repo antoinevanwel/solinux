@@ -30,6 +30,7 @@ import { registerDebug } from "srt:dev"
 
 import { bootLinux, loadImages, type LinuxVM, type VMImages } from "./vm"
 import { createScreen, DEFAULT_BG, type Screen } from "./term"
+import { TERMINAL_FRAG } from "./shaders/terminal-frag"
 
 // The "mono" role alias resolves to the runtime's built-in mono font on
 // every platform; a literal family name silently falls back to the default
@@ -123,35 +124,6 @@ function AtlasBuilder(props: { onReady: (atlas: Atlas) => void }) {
     </view>
   )
 }
-
-let TERMINAL_FRAG = `
-uniform sampler2D atlasTex;
-uniform sampler2D glyphTex;
-uniform sampler2D fgTex;
-uniform sampler2D bgTex;
-uniform float uCellW;
-uniform float uCellH;
-uniform float uAtlasCols;
-
-void main() {
-  ivec2 ip = ivec2(vUV * iResolution);
-  int cw = int(uCellW);
-  int chh = int(uCellH);
-  ivec2 cellXY = ivec2(ip.x / cw, ip.y / chh);
-  ivec2 local = ivec2(ip.x - cellXY.x * cw, ip.y - cellXY.y * chh);
-
-  int glyph = int(texelFetch(glyphTex, cellXY, 0).r * 255.0 + 0.5);
-  vec3 fg = texelFetch(fgTex, cellXY, 0).rgb;
-  vec3 bg = texelFetch(bgTex, cellXY, 0).rgb;
-
-  int ac = int(uAtlasCols);
-  ivec2 atlasCell = ivec2(glyph - (glyph / ac) * ac, glyph / ac);
-  ivec2 ap = ivec2(atlasCell.x * cw + local.x, atlasCell.y * chh + local.y);
-  float cov = texelFetch(atlasTex, ap, 0).r;
-
-  fragColor = vec4(mix(bg, fg, cov), 1.0);
-}
-`
 
 // Codepoint -> atlas glyph index; non-ASCII gets an ASCII approximation.
 function glyphFor(cp: number): number {
