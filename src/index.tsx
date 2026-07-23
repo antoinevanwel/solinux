@@ -237,8 +237,14 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   let bgTex = createMutableTexture(bgBuf, curCols, curRows)
 
   let vm: LinuxVM
+  // Forward reference: onWake fires from async socket callbacks that run long
+  // after mount, by which point setTick (defined below) is bound in.
+  let wake = () => {}
   let screen: Screen = createScreen(curCols, curRows, (s) => vm.input(s))
-  vm = bootLinux(untrack(() => props.images), { onOutput: (bytes) => screen.write(bytes) })
+  vm = bootLinux(untrack(() => props.images), {
+    onOutput: (bytes) => screen.write(bytes),
+    onWake: () => wake(),
+  })
   vm.resize(curCols, curRows)
 
   // Dev-only console access for the MCP tools: `type` feeds bytes to the
@@ -296,6 +302,12 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   )
 
   let [tick, setTick] = createSignal(0)
+  // Nudge the loop when silent network I/O lands (see vm.ts onWake). The
+  // runtime's idle ticks already keep onFrame running, so this only trims the
+  // worst-case up-to-one-frame latency before the guest processes the data;
+  // it is cheap (a coalesced signal write) and keeps us robust if the idle-
+  // tick policy ever changes.
+  wake = () => setTick((t) => t + 1)
 
   let repaint = (cursorOn: boolean) => {
     let ci = screen.cursorVisible && cursorOn ? screen.cursorY * curCols + screen.cursorX : -1
@@ -324,18 +336,20 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
     setTick((t) => t + 1)
   }
 
-  // Drive the VM from the frame loop: while the guest is busy give it up to
-  // ~12ms of wall time per frame in bounded slices; when it sleeps this costs
-  // almost nothing. Console output lands in `screen` during vm.step. The
-  // budget matters for more than feel: TLS servers give a handshake ~15s
-  // before hanging up, and the guest's crypto has to fit inside that.
+  // Drive the VM from the frame loop: while the guest is busy give it most of
+  // the frame in bounded slices; when it sleeps this costs almost nothing. A
+  // static terminal renders in well under a millisecond, so a large step
+  // budget is safe. The runtime keeps calling onFrame at the refresh cadence
+  // via idle ticks even when we present nothing, so a CPU-bound guest with no
+  // console output (a TLS handshake) keeps getting stepped - no need to force
+  // a repaint to stay scheduled. We only repaint when the screen changed.
   let lastBlink = true
   onFrame((_ms, frame) => {
     let t0 = Date.now()
     let delay = 0
     do {
       delay = vm.step(2_000_000)
-    } while (delay === 0 && Date.now() - t0 < 12)
+    } while (delay === 0 && Date.now() - t0 < 14)
 
     let blink = frame % 75 < 45
     if (screen.dirty || blink !== lastBlink) {

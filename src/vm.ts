@@ -58,6 +58,9 @@ export type LinuxVMOptions = {
   ramMb?: number
   cmdline?: string
   onOutput: (bytes: Uint8Array) => void
+  // Re-arm the frame loop when the guest has pending network I/O with no
+  // console output (e.g. a TLS handshake); see nethost's wake option.
+  onWake?: () => void
 }
 
 const enc = new TextEncoder()
@@ -87,7 +90,10 @@ export function bootLinux(images: VMImages, opts: LinuxVMOptions): LinuxVM {
   }
   Object.assign(
     env,
-    createNetHost(() => netVm, fluxNetBackend(), { log: (m) => console.log(m) }),
+    createNetHost(() => netVm, fluxNetBackend(), {
+      log: (m) => console.log(m),
+      wake: opts.onWake,
+    }),
   )
 
   let wasi: Record<string, (...args: any[]) => any> = {

@@ -12,6 +12,8 @@
 //   imports (async operations the host services):
 //     host_tcp_connect(id, ip, port)   start a TCP connect for flow `id`
 //     host_tcp_send(id, ptr, len)      payload bytes guest -> remote
+//     host_tcp_shutdown(id)            guest FIN: half-close the write side,
+//                                      keep reading the remote
 //     host_tcp_close(id)               drop the stream
 //     host_tcp_resume(id)              backpressure release: we drained our
 //                                      buffer, host may push data again
@@ -19,6 +21,8 @@
 //     host_udp_send(id, ip, port, ptr, len)  datagram guest -> remote; the
 //                                      host lazily binds a socket per id
 //     host_udp_close(id)               drop the socket
+//     host_icmp_echo(token, ip, ptr, len)  guest ping: echo `payload` at the
+//                                      real host, answer via vm_net_icmp_reply
 //
 //   exports (host pushes results back in; must NOT be called while a vm_*
 //   export is still on the stack - defer to a microtask):
@@ -26,6 +30,9 @@
 //     vm_net_tcp_data(id, ptr, len) -> accepted byte count; when < len the
 //                                      host stops pushing until resume
 //     vm_net_udp_data(id, ptr, len)    datagram remote -> guest
+//     vm_net_icmp_reply(token, ptr, len)  echo reply payload for a pending
+//                                      host_icmp_echo (never called on
+//                                      timeout: the ping just reads as loss)
 //
 // Topology (classic slirp addressing so stock guest configs just work):
 //   guest 10.0.2.15/24, gateway 10.0.2.2 (us), dns 10.0.2.3 (the host
@@ -51,6 +58,8 @@ __attribute__((import_module("env"), import_name("host_tcp_connect")))
 extern void host_tcp_connect(int id, uint32_t ip, int port);
 __attribute__((import_module("env"), import_name("host_tcp_send")))
 extern void host_tcp_send(int id, const uint8_t *buf, int len);
+__attribute__((import_module("env"), import_name("host_tcp_shutdown")))
+extern void host_tcp_shutdown(int id);
 __attribute__((import_module("env"), import_name("host_tcp_close")))
 extern void host_tcp_close(int id);
 __attribute__((import_module("env"), import_name("host_tcp_resume")))
@@ -59,6 +68,8 @@ __attribute__((import_module("env"), import_name("host_udp_send")))
 extern void host_udp_send(int id, uint32_t ip, int port, const uint8_t *buf, int len);
 __attribute__((import_module("env"), import_name("host_udp_close")))
 extern void host_udp_close(int id);
+__attribute__((import_module("env"), import_name("host_icmp_echo")))
+extern void host_icmp_echo(int token, uint32_t ip, const uint8_t *buf, int len);
 
 #define GW_IP      0x0a000202u /* 10.0.2.2 */
 #define DNS_IP     0x0a000203u /* 10.0.2.3 */
@@ -212,10 +223,21 @@ static void arp_input(const uint8_t *f, int len)
     emit_frame(r, 42);
 }
 
-// --- ICMP: echo replies for gateway/dns only --------------------------------
-// Real ICMP to the internet needs a raw socket the host runtime does not
-// offer, so `ping 10.0.2.2` proves the link but `ping 8.8.8.8` cannot work;
-// use TCP/DNS reachability instead.
+// --- ICMP -------------------------------------------------------------------
+// Echo to the gateway/dns addresses is answered right here; echo to a real
+// host is proxied through host_icmp_echo (the host's unprivileged ping) and
+// forged back with the guest's original id/seq when the reply lands. A
+// timeout never answers, so the guest just sees packet loss. Everything
+// non-echo is dropped.
+
+typedef struct {
+    BOOL used;
+    uint32_t gip, dst;
+    uint16_t id, seq;
+} PingSlot;
+#define PING_MAX 16
+static PingSlot pings[PING_MAX];
+static int ping_next;
 
 static void icmp_input(const uint8_t *ip, int ihl, int tot,
                        uint32_t src, uint32_t dst)
@@ -225,8 +247,15 @@ static void icmp_input(const uint8_t *ip, int ihl, int tot,
     uint8_t r[FRAME_MAX];
     if (len < 8 || ic[0] != 8 /* echo request */)
         return;
-    if (dst != GW_IP && dst != DNS_IP)
+    if (dst != GW_IP && dst != DNS_IP) {
+        /* Proxy to the real host; the slot ring tolerates lost replies. */
+        int slot = ping_next;
+        ping_next = (ping_next + 1) % PING_MAX;
+        pings[slot] = (PingSlot){ .used = TRUE, .gip = src, .dst = dst,
+                                  .id = rd16(ic + 4), .seq = rd16(ic + 6) };
+        host_icmp_echo(slot, dst, ic + 8, len - 8);
         return;
+    }
     if (34 + len > FRAME_MAX)
         return;
     memcpy(r, ic, len);
@@ -237,6 +266,29 @@ static void icmp_input(const uint8_t *ip, int ihl, int tot,
     r[2] = c >> 8;
     r[3] = c;
     send_ip(dst, src, 1, r, len);
+}
+
+__attribute__((export_name("vm_net_icmp_reply")))
+void vm_net_icmp_reply(int token, const uint8_t *buf, int len)
+{
+    if (token < 0 || token >= PING_MAX || !pings[token].used)
+        return;
+    PingSlot *p = &pings[token];
+    p->used = FALSE;
+    uint8_t r[FRAME_MAX];
+    if (8 + len > FRAME_MAX - 34)
+        return;
+    r[0] = 0; /* echo reply */
+    r[1] = 0;
+    r[2] = 0;
+    r[3] = 0;
+    wr16(r + 4, p->id);
+    wr16(r + 6, p->seq);
+    memcpy(r + 8, buf, len);
+    uint16_t c = csum_fin(csum_add(0, r, 8 + len));
+    r[2] = c >> 8;
+    r[3] = c;
+    send_ip(p->dst, p->gip, 1, r, 8 + len);
 }
 
 // --- UDP: one host socket per (guest port, dest) flow -----------------------
@@ -635,8 +687,10 @@ static void tcp_input(const uint8_t *ip, int ihl, int tot,
             t->rcv_next++; /* the FIN itself */
             t->fin_rcvd = TRUE;
             t->need_ack = TRUE;
-            /* The host stream has no half-close (no shutdown(WR)); nothing
-               to tell it until the remote side also finishes. */
+            /* Propagate the guest's EOF: half-close the real socket's write
+               side; its read side keeps streaming the response. */
+            if (!t->local && !t->remote_closed)
+                host_tcp_shutdown((int)(t - tcp_flows));
         } else if (seq_lt(fseq, t->rcv_next)) {
             t->need_ack = TRUE;
         }

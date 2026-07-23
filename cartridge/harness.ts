@@ -71,6 +71,7 @@ const bunBackend: NetBackend = {
             resolve({
               write: (d) => void socket.write(d),
               close: () => socket.end(),
+              closeWrite: () => socket.end(), // Bun end() = flush + FIN, reads continue
             })
           },
           data: (_socket, d) => h.data(new Uint8Array(d)),

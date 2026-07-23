@@ -19,6 +19,9 @@ export type TcpHandlers = {
 export type TcpSocket = {
   write(d: Uint8Array): void
   close(): void
+  // Optional half-close: propagate the guest's FIN (stop writing, keep
+  // reading). Without it the remote never sees the guest's EOF.
+  closeWrite?(): void
   // Optional real backpressure: stop/resume reading the underlying socket.
   // Without it the shuttle just stashes unaccepted bytes in JS.
   pause?(on: boolean): void
@@ -31,6 +34,9 @@ export type NetBackend = {
   // Must reject (or call handlers.close) on failure, never yield a dead socket.
   tcpConnect(host: string, port: number, h: TcpHandlers): Promise<TcpSocket>
   udpOpen(onData: (d: Uint8Array) => void): Promise<UdpSocket>
+  // Optional ping proxy: resolve the echo reply payload, or null when the
+  // host timed out / the platform has no unprivileged ICMP.
+  icmpEcho?(host: string, payload: Uint8Array): Promise<Uint8Array | null>
 }
 
 // The wasm instance surface the shuttle needs; both the flux:wasm instance
@@ -47,6 +53,12 @@ export type NetHostOptions = {
   // Real resolver that answers the guest's 10.0.2.3 DNS traffic.
   resolver?: string
   log?: (msg: string) => void
+  // Called after data is pushed into the guest from an async socket callback.
+  // The app drives the VM from a demand-gated frame loop that idles when the
+  // screen is static; TLS/other silent traffic produces no console output, so
+  // without a nudge the guest would not be stepped to process what just
+  // arrived. wake() re-arms the loop.
+  wake?: () => void
 }
 
 const DNS_FACE = ip4(10, 0, 2, 3)
@@ -68,6 +80,8 @@ type TcpEntry = {
   stash: Uint8Array[]
   paused: boolean
   closed: boolean
+  // Guest FIN arrived before the connect resolved: half-close once it does.
+  shutdownEarly: boolean
 }
 
 // Returns the env import bag net.c needs. `vm` is late-bound via a getter
@@ -75,6 +89,7 @@ type TcpEntry = {
 export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: NetHostOptions) {
   let resolver = opts?.resolver ?? DEFAULT_RESOLVER
   let log = opts?.log ?? (() => {})
+  let wake = opts?.wake ?? (() => {})
   let tcp = new Map<number, TcpEntry>()
   let udp = new Map<number, { sock: UdpSocket | null; early: { d: Uint8Array; host: string; port: number }[] }>()
 
@@ -119,7 +134,14 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
 
   return {
     host_tcp_connect: (id: number, ip: number, port: number) => {
-      let entry: TcpEntry = { sock: null, earlyOut: [], stash: [], paused: false, closed: false }
+      let entry: TcpEntry = {
+        sock: null,
+        earlyOut: [],
+        stash: [],
+        paused: false,
+        closed: false,
+        shutdownEarly: false,
+      }
       tcp.set(id, entry)
       let host = ipStr(ip)
       backend
@@ -128,11 +150,13 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
             if (tcp.get(id) !== entry || entry.closed) return
             if (entry.paused) entry.stash.push(d)
             else pushTcp(id, entry, d)
+            wake()
           },
           close: () => {
             if (tcp.get(id) !== entry || entry.closed) return
             entry.closed = true
             getVm().call("vm_net_tcp_event", id, 1)
+            wake()
           },
         })
         .then((sock) => {
@@ -143,13 +167,16 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
           entry.sock = sock
           for (let d of entry.earlyOut) sock.write(d)
           entry.earlyOut = []
+          if (entry.shutdownEarly) sock.closeWrite?.()
           getVm().call("vm_net_tcp_event", id, 0)
+          wake()
         })
         .catch((e) => {
           if (tcp.get(id) !== entry || entry.closed) return
           entry.closed = true
           log(`[net] connect ${host}:${port} failed: ${e}`)
           getVm().call("vm_net_tcp_event", id, 1)
+          wake()
         })
     },
 
@@ -159,6 +186,13 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
       let d = getVm().read(ptr, len)
       if (entry.sock) entry.sock.write(d)
       else entry.earlyOut.push(d)
+    },
+
+    host_tcp_shutdown: (id: number) => {
+      let entry = tcp.get(id)
+      if (!entry || entry.closed) return
+      if (entry.sock) entry.sock.closeWrite?.()
+      else entry.shutdownEarly = true
     },
 
     host_tcp_close: (id: number) => {
@@ -177,6 +211,7 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
         entry.paused = false
         drainTcp(id, entry)
         if (!entry.paused) entry.sock?.pause?.(false)
+        wake()
       })
     },
 
@@ -196,6 +231,7 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
             vm.write(p, data)
             vm.call("vm_net_udp_data", id, p, data.length)
             vm.free(p)
+            wake()
           })
           .then((sock) => {
             if (udp.get(id) !== e) {
@@ -220,6 +256,25 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
       if (!entry) return
       udp.delete(id)
       if (entry.sock) entry.sock.close()
+    },
+
+    // Guest ping to a real host. Only successful replies go back in; timeouts
+    // and unsupported platforms just read as packet loss in the guest.
+    host_icmp_echo: (token: number, ip: number, ptr: number, len: number) => {
+      if (!backend.icmpEcho) return
+      let payload = getVm().read(ptr, len)
+      backend
+        .icmpEcho(ipStr(ip), payload)
+        .then((reply) => {
+          if (!reply) return
+          let vm = getVm()
+          let p = vm.alloc(reply.length)
+          vm.write(p, reply)
+          vm.call("vm_net_icmp_reply", token, p, reply.length)
+          vm.free(p)
+          wake()
+        })
+        .catch(() => {})
     },
   }
 }
