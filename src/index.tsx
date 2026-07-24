@@ -35,35 +35,35 @@ import {
   type AtlasData,
 } from "./atlas";
 
-// What the desktop runtime actually sends with key events; the public
-// KeyEvent type only declares { key }.
+// What the runtime sends with key events; the published @solidrt/core 0.0.36
+// KeyEvent type still declares only { key }. Delete this (and the cast below)
+// once a release ships the widened KeyEvent.
 type RtKeyEvent = {
   key: string;
-  shiftKey?: boolean;
-  ctrlKey?: boolean;
-  altKey?: boolean;
-  metaKey?: boolean;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
 };
 
-// SDL key names -> guest tty byte sequences (vt102-flavored).
+// W3C KeyboardEvent.key values -> guest tty byte sequences (vt102-flavored).
+// Numpad keys need no entries of their own: NumpadEnter arrives as "Enter",
+// and with NumLock off the navigation cluster arrives as ArrowUp/Home/etc.
 const KEYSEQ: Record<string, string> = {
-  Return: "\r",
-  "Keypad Enter": "\r",
+  Enter: "\r",
   Backspace: "\x7f",
   Tab: "\t",
   Escape: "\x1b",
-  Up: "\x1b[A",
-  Down: "\x1b[B",
-  Right: "\x1b[C",
-  Left: "\x1b[D",
+  ArrowUp: "\x1b[A",
+  ArrowDown: "\x1b[B",
+  ArrowRight: "\x1b[C",
+  ArrowLeft: "\x1b[D",
   Home: "\x1b[1~",
   Insert: "\x1b[2~",
   Delete: "\x1b[3~",
   End: "\x1b[4~",
   PageUp: "\x1b[5~",
-  "Page Up": "\x1b[5~",
   PageDown: "\x1b[6~",
-  "Page Down": "\x1b[6~",
 };
 
 function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
@@ -248,9 +248,8 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
         if (c >= 64 && c <= 95) vm.input(new Uint8Array([c & 31]));
         else if (e.key === " ") vm.input(new Uint8Array([0]));
       } else if (e.altKey) {
-        vm.input(
-          "\x1b" + (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()),
-        );
+        // W3C key values already reflect Shift ("A", "@"), so send verbatim.
+        vm.input("\x1b" + e.key);
       }
     }
   };
