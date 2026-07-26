@@ -9,13 +9,17 @@
     "android": "srt client --android"
   },
   "dependencies": {
-    "@solidrt/core": "0.0.36",
+    "@solidrt/core": "0.0.38",
     "solid-js": "2.0.0-beta.20"
   },
+  "overrides": {
+    "@solidjs/signals": "2.0.0-beta.20",
+    "@solidjs/universal": "2.0.0-beta.20"
+  },
   "devDependencies": {
-    "@solidrt/android-arm64-v8a": "^0.0.36",
-    "@solidrt/cli": "0.0.36",
-    "@solidrt/flux-types": "0.0.36",
+    "@solidrt/android-arm64-v8a": "^0.0.38",
+    "@solidrt/cli": "0.0.38",
+    "@solidrt/flux-types": "0.0.38",
     "typescript": "^7"
   }
 }

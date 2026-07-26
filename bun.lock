@@ -5,16 +5,20 @@
     "": {
       "name": "linux",
       "dependencies": {
-        "@solidrt/core": "0.0.36",
+        "@solidrt/core": "0.0.38",
         "solid-js": "2.0.0-beta.20",
       },
       "devDependencies": {
-        "@solidrt/android-arm64-v8a": "^0.0.36",
-        "@solidrt/cli": "0.0.36",
-        "@solidrt/flux-types": "0.0.36",
+        "@solidrt/android-arm64-v8a": "^0.0.38",
+        "@solidrt/cli": "0.0.38",
+        "@solidrt/flux-types": "0.0.38",
         "typescript": "^7",
       },
     },
+  },
+  "overrides": {
+    "@solidjs/signals": "2.0.0-beta.20",
+    "@solidjs/universal": "2.0.0-beta.20",
   },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
@@ -91,25 +95,25 @@
 
     "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.29.0", "", { "dependencies": { "@hono/node-server": "^1.19.9", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-zo37mZA9hJWpULgkRpowewez1y6ML5GsXJPY8FI0tBBCd77HEvza4jDqRKOXgHNn867PVGCyTdzqpz0izu5ZjQ=="],
 
-    "@solidjs/signals": ["@solidjs/signals@2.0.0-beta.25", "", {}, "sha512-Y4oSSCwt1rouvgz9LZxb3Wx2yLFMCjNhad/M2YZxOL4x7+sW6ST2BwI8ZP5vzEtyHUQX+5Pn5ltqkalaHjvlVA=="],
+    "@solidjs/signals": ["@solidjs/signals@2.0.0-beta.20", "", {}, "sha512-9fs7Bf9rkOeWQqHBPmt2wyEPo3TloRRJQ2yrqH7HOyYAHsUXicdL8334P0aUFwEK0teOIFeyEqBVAX8BHkKhDw=="],
 
     "@solidjs/universal": ["@solidjs/universal@2.0.0-beta.20", "", { "peerDependencies": { "solid-js": "^2.0.0-beta.20" } }, "sha512-EcXJb/Wr7W2yCjCHb9j5rHgzv7YJLVzKarB3K67VvJTSoP+mMOlsmKDrB2n5Ls16t9LUGZTgeRRzm1q5SzB3UQ=="],
 
-    "@solidrt/android-arm64-v8a": ["@solidrt/android-arm64-v8a@0.0.36", "", {}, "sha512-8Koeno5Jk1Ttz5LWJh1IHJJNLxTJYxS9LE61mVLWcoMxu+FrIhiWx6KtNUtWssoRU1nFTINwoAS1hmkgVaeJAQ=="],
+    "@solidrt/android-arm64-v8a": ["@solidrt/android-arm64-v8a@0.0.38", "", {}, "sha512-hbcQktUeWJ+yQj2Fj+tuJueJyeEwBiSg7orMOkznbLwf2J3MghP02t/dDiXaoYSgBJ17gBVtPJGxabb4+5Xb8w=="],
 
-    "@solidrt/cli": ["@solidrt/cli@0.0.36", "", { "dependencies": { "@babel/core": "^7.0.0", "@babel/plugin-syntax-jsx": "^7.0.0", "@babel/preset-typescript": "^7.0.0", "@jridgewell/remapping": "^2.3.0", "@jridgewell/trace-mapping": "^0.3.25", "@modelcontextprotocol/sdk": "^1.29.0", "babel-preset-solid": "2.0.0-beta.20", "bonjour-service": "^1.4.0", "qrcode-generator": "^2.0.4", "zod": "^4.4.3" }, "optionalDependencies": { "@solidrt/darwin-arm64": "0.0.36", "@solidrt/linux-arm64-gnu": "0.0.36", "@solidrt/linux-x64-gnu": "0.0.36", "@solidrt/win32-x64-msvc": "0.0.36" }, "peerDependencies": { "@solidrt/core": "0.0.36", "typescript": "^7" }, "bin": { "srt": "bin/srt" } }, "sha512-rW+34GE8WL8/H7xLNM/xLF6egvmnCfJ+uo/AFeOGbkqoCHZBWSA03xULC8ER6zZPGbto0voyYCE7hLklmjbJWg=="],
+    "@solidrt/cli": ["@solidrt/cli@0.0.38", "", { "dependencies": { "@babel/core": "^7.0.0", "@babel/plugin-syntax-jsx": "^7.0.0", "@babel/preset-typescript": "^7.0.0", "@jridgewell/remapping": "^2.3.0", "@jridgewell/trace-mapping": "^0.3.25", "@modelcontextprotocol/sdk": "^1.29.0", "babel-preset-solid": "2.0.0-beta.20", "bonjour-service": "^1.4.0", "qrcode-generator": "^2.0.4", "zod": "^4.4.3" }, "optionalDependencies": { "@solidrt/darwin-arm64": "0.0.38", "@solidrt/linux-arm64-gnu": "0.0.38", "@solidrt/linux-x64-gnu": "0.0.38", "@solidrt/win32-x64-msvc": "0.0.38" }, "peerDependencies": { "@solidrt/core": "0.0.38", "typescript": "^7" }, "bin": { "srt": "bin/srt" } }, "sha512-BWgXt67IHumHwHBgMgr45d46EGEg/REmvFOXWHCNF/vc/JCiZ9Me7vzc5jnTrzuNIL+dAg5RDgGLJ8KVRDriiQ=="],
 
-    "@solidrt/core": ["@solidrt/core@0.0.36", "", { "dependencies": { "colord": "^2.9.3" }, "peerDependencies": { "@solidjs/signals": "2.0.0-beta.20", "@solidjs/universal": "2.0.0-beta.20", "solid-js": "2.0.0-beta.20" } }, "sha512-IFcqzfcRsGD8pLnSnPPCBi6kayZzHEen5kTEXQDG0V82MoD7ePzqIJ9Wve24OwpTzpOGOrup/1OPGAAZUipURw=="],
+    "@solidrt/core": ["@solidrt/core@0.0.38", "", { "dependencies": { "colord": "^2.9.3" }, "peerDependencies": { "@solidjs/signals": "2.0.0-beta.20", "@solidjs/universal": "2.0.0-beta.20", "solid-js": "2.0.0-beta.20" } }, "sha512-Jai9ij1fVt/d+k1z22pOC63Rm+X4Iak/SrDNxF+OiO6nRM0IovSbtyImFL6jcZx3D1Pzdttzn6MVjDRiV4lSbg=="],
 
-    "@solidrt/darwin-arm64": ["@solidrt/darwin-arm64@0.0.36", "", { "os": "darwin", "cpu": "arm64" }, "sha512-zEMS+ZzHRT/SMZTFzgIlM4eRdFgNEfkErarQoYFHPl3QtZl/hzo9NOdtDW68MY5nerT3vwkEYtskFSU17O1m9Q=="],
+    "@solidrt/darwin-arm64": ["@solidrt/darwin-arm64@0.0.38", "", { "os": "darwin", "cpu": "arm64" }, "sha512-ai3obCGFyqkGZxi3tGsRRozpwMweawI1iXdHdViFvljfBpaX83s8irPJMHdj/zQ2Mppu+d76NcQXI2Juh0UTFg=="],
 
-    "@solidrt/flux-types": ["@solidrt/flux-types@0.0.36", "", {}, "sha512-6sxyLnH4j+9Vyo6FsiI7lreFYB2WTnepN4vlJ+tW86s1qgnymEIIDk94ObdVsGlrM1BE3DpcoOqtPw0XUCjEHQ=="],
+    "@solidrt/flux-types": ["@solidrt/flux-types@0.0.38", "", {}, "sha512-A6AT2MhCn9+/eD2WDR7kzm8z2IOOxNel9EUnnkctEa9ejryKLKkNmxi1QDYHkz/H/etm5NJm0TLeizpAerDWaQ=="],
 
-    "@solidrt/linux-arm64-gnu": ["@solidrt/linux-arm64-gnu@0.0.36", "", { "os": "linux", "cpu": "arm64" }, "sha512-diUmJBma6yn9Ts4TPnzjoaZ+qQxdd8jRz2lhHQJVCXLFZhtsFFO2S2UF33x2KvMC8wx8S2I0isBFyjjm6WqhkQ=="],
+    "@solidrt/linux-arm64-gnu": ["@solidrt/linux-arm64-gnu@0.0.38", "", { "os": "linux", "cpu": "arm64" }, "sha512-92CJsfj3dmZl5VmR1zYwGXHoNwliBuaLzqRMZ1366uFZfL0VEicQ4B7fQU6WFeaZFiy1GnwQR4d0ENEobPYJew=="],
 
-    "@solidrt/linux-x64-gnu": ["@solidrt/linux-x64-gnu@0.0.36", "", { "os": "linux", "cpu": "x64" }, "sha512-ZRdZWNjKnarjLaXY4KLIvueSLoRdbCdOYMgWrM4+sW3g6K7qH0/SXjQ/7KuILWGNoerqOvvaaNs9uP1XNywT3Q=="],
+    "@solidrt/linux-x64-gnu": ["@solidrt/linux-x64-gnu@0.0.38", "", { "os": "linux", "cpu": "x64" }, "sha512-w0rpz41c49WyenMAsqvZbpkdji4jC9pH9sJ8kQ/rTT99KTcclmZ5fuoxg4I3oIOBAmzyOXvXCc/nZt+ysTu/bw=="],
 
-    "@solidrt/win32-x64-msvc": ["@solidrt/win32-x64-msvc@0.0.36", "", { "os": "win32", "cpu": "x64" }, "sha512-lQazJq96p7Hogv9wcQi3pIhe652QHh67OPTTqsiz16Q5Uod5pJTIiOkoekYGyT6y3y67anqW1i7v39/K9hvsoQ=="],
+    "@solidrt/win32-x64-msvc": ["@solidrt/win32-x64-msvc@0.0.38", "", { "os": "win32", "cpu": "x64" }, "sha512-I4SUsV8mMAdkzXn5j9wBRwYpLYumZAvnG1ILZ4M/m+s772Zgs9yBEO9Bxh8Hiv5ypP8YZWhUheHD6ms9dEAjew=="],
 
     "@typescript/typescript-aix-ppc64": ["@typescript/typescript-aix-ppc64@7.0.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-MTKKkWB7p/0E9xi1d1tHtZ5PiLkGEMIq88pK2CubZjOsLtYTLqhgIgi6zepFa+9GHZ6h05NMCkQxGKiPXMxXtQ=="],
 
