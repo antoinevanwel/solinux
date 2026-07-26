@@ -28,7 +28,10 @@ void main() {
   ivec2 cellXY = ivec2(ip.x / cw, ip.y / chh);
   ivec2 local = ivec2(ip.x - cellXY.x * cw, ip.y - cellXY.y * chh);
 
-  int glyph = int(texelFetch(glyphTex, cellXY, 0).r * 255.0 + 0.5);
+  // Glyph index, little-endian across two channels: the atlas holds more than
+  // 256 cells, so red alone cannot address it (see index.tsx).
+  vec2 gi = texelFetch(glyphTex, cellXY, 0).rg;
+  int glyph = int(gi.r * 255.0 + 0.5) + 256 * int(gi.g * 255.0 + 0.5);
   vec3 fg = texelFetch(fgTex, cellXY, 0).rgb;
   vec3 bg = texelFetch(bgTex, cellXY, 0).rgb;
 

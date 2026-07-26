@@ -195,7 +195,11 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
         fg = bg;
         bg = t === DEFAULT_BG ? 0xd8dee9 : t;
       }
-      glyphBuf[i * 4] = glyphFor(screen.chars[i]);
+      // Cell index across red and green: the atlas outgrew a single byte once
+      // it stopped being ASCII-only (see atlas.tsx).
+      let g = glyphFor(screen.chars[i]);
+      glyphBuf[i * 4] = g & 255;
+      glyphBuf[i * 4 + 1] = g >> 8;
       glyphBuf[i * 4 + 3] = 255;
       fgBuf[i * 4] = (fg >> 16) & 255;
       fgBuf[i * 4 + 1] = (fg >> 8) & 255;
