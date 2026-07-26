@@ -9,7 +9,7 @@
 // to tile across cells and the phase search that sharpens letters would nick
 // the joins.
 
-import { measureText, onLayout } from "@solidrt/core";
+import { createSignal, measureText, onLayout, untrack } from "@solidrt/core";
 import {
   captureSnapshot,
   readTexture,
@@ -24,7 +24,15 @@ import { drawBoxGlyph, BOX_FIRST, BOX_LAST, BOX_COUNT } from "./boxdraw";
 // every platform; a literal family name silently falls back to the default
 // sans where it is missing (Android), which breaks the fixed-cell grid.
 let FONT = "mono";
-let FONT_SIZE = 11;
+let FONT_SIZE = 10;
+
+// The icon font this app ships in assets/fonts and binds to the "icons" alias
+// via package.json "solidrt.fonts" (the manifest carries that annotation, so
+// dev pushes and packs both register it). It is the only source for braille and
+// the powerline separators - the built-in mono has neither. Each atlas cell is
+// baked with its own family, so borrowing this font for those ranges leaves the
+// ASCII block, and therefore the cell metrics and the whole grid, on mono.
+const ICON_FONT = "icons";
 
 const ASCII_FIRST = 0x20;
 const ASCII_LAST = 0x7e;
@@ -43,25 +51,48 @@ const EXTRAS = [
   0x25cb, 0x25cf,
 ];
 
+// Codepoints that only the icon font has: the powerline prompt marks (branch,
+// line number, padlock, column) and the four separator wedges with their thin
+// variants. Kept to codepoints the font actually covers - anything in the
+// unassigned gaps of the private-use block would bake empty.
+const ICON_EXTRAS = [
+  0xe0a0, 0xe0a1, 0xe0a2, 0xe0a3, 0xe0b0, 0xe0b1, 0xe0b2, 0xe0b3, 0xe0b4,
+  0xe0b5, 0xe0b6, 0xe0b7,
+];
+
+// Braille is what TUI graphs plot with (btop, gping): 256 contiguous
+// codepoints, one per combination of the eight dots, all in the icon font. Big
+// enough to be worth an offset rather than a table.
+const BRAILLE_FIRST = 0x2800;
+const BRAILLE_COUNT = 256;
+
 // Atlas cell layout: the dense ASCII block first, so the common lookup stays
-// `cp - 0x20`, then the font-baked extras, then the drawn box-drawing range.
-// Only the first two groups need a cell in the builder tree.
-const FONT_COUNT = ASCII_COUNT + EXTRAS.length;
+// `cp - 0x20`, then the font-baked ranges, then the drawn box-drawing range
+// last (it is the only group with no cell in the builder tree).
+const EXTRA_BASE = ASCII_COUNT;
+const ICON_EXTRA_BASE = EXTRA_BASE + EXTRAS.length;
+const BRAILLE_BASE = ICON_EXTRA_BASE + ICON_EXTRAS.length;
+const FONT_COUNT = BRAILLE_BASE + BRAILLE_COUNT;
 const BOX_BASE = FONT_COUNT;
 const COUNT = FONT_COUNT + BOX_COUNT;
 
-// Wide rather than tall on purpose: the builder tree renders its cells at 4x,
-// and at 16 columns the tree would be taller than most windows - which bakes
-// clipped, empty glyphs (see the warning below). The shader reads the column
-// count as a uniform, so this is free to change.
+// Atlas texture geometry. Wide rather than tall keeps the texture square-ish;
+// the shader reads the column count as a uniform, so this is free to change.
+// It has nothing to do with how the builder lays its cells out (see BATCH).
 const ATLAS_COLS = 32;
 const ATLAS_ROWS = Math.ceil(COUNT / ATLAS_COLS);
-const BUILDER_ROWS = Math.ceil(FONT_COUNT / ATLAS_COLS);
 
-let CHARS: string[] = [];
+// One cell to bake from a font: what to render, and which family renders it.
+type Baked = { ch: string; font: string };
+
+const CELLS: Baked[] = [];
 for (let c = ASCII_FIRST; c <= ASCII_LAST; c++)
-  CHARS.push(String.fromCharCode(c));
-for (let cp of EXTRAS) CHARS.push(String.fromCodePoint(cp));
+  CELLS.push({ ch: String.fromCharCode(c), font: FONT });
+for (let cp of EXTRAS) CELLS.push({ ch: String.fromCodePoint(cp), font: FONT });
+for (let cp of ICON_EXTRAS)
+  CELLS.push({ ch: String.fromCodePoint(cp), font: ICON_FONT });
+for (let i = 0; i < BRAILLE_COUNT; i++)
+  CELLS.push({ ch: String.fromCodePoint(BRAILLE_FIRST + i), font: ICON_FONT });
 
 // A baked atlas already uploaded to the GPU: the texture id plus the geometry
 // the shader needs to slice it into glyph cells.
@@ -92,7 +123,7 @@ export type AtlasData = {
 // The cache holds pixels for one exact glyph set; changing that set (or the
 // bake) means bumping this, which lands the new atlas on a filename of its own
 // and leaves the stale one to be ignored.
-const ATLAS_VERSION = 2;
+const ATLAS_VERSION = 3;
 const ATLAS_CACHE_PATH = `atlas-font${FONT_SIZE}-v${ATLAS_VERSION}.bin`;
 const ATLAS_MAGIC = 0x41544c53; // "ATLS"
 const ATLAS_HEADER_BYTES = 28;
@@ -180,12 +211,17 @@ export function atlasToTexture(d: AtlasData): Atlas {
 // in solidrt-open for the technique).
 // ---------------------------------------------------------------------------
 
+// One glyph's supersampled coverage, one byte per source pixel: what a snapshot
+// of a builder cell reduces to (the bake reads a single channel, and the whole
+// set has to stay resident across batches).
+type Source = { data: Uint8Array; width: number; height: number };
+
 // One glyph's supersampled pixels box-downsampled to the target cell, with the
 // sampling window shifted by (dx, dy) whole source pixels. Reads outside the
 // source count as zero, so a shift that would drag ink off the cell edge shows
 // up as lost ink and gets rejected by the caller.
 function downsample(
-  src: { data: Uint8Array; width: number; height: number },
+  src: Source,
   pw: number,
   ph: number,
   dx: number,
@@ -201,7 +237,7 @@ function downsample(
         for (let sx = 0; sx < SS; sx++) {
           let tx = x * SS + sx + dx;
           if (tx >= src.width) continue;
-          sum += src.data[(ty * src.width + tx) * 4];
+          sum += src.data[ty * src.width + tx];
         }
       }
       out[y * pw + x] = sum / (SS * SS);
@@ -226,6 +262,20 @@ function ink(c: Uint8Array): number {
   for (let i = 0; i < c.length; i++) t += c[i];
   return t;
 }
+// The two cells that carry no ink on purpose: space, and the braille pattern
+// with no dots raised. Everything else baking empty is a fault worth a warning.
+const BLANK_BY_DESIGN = new Set([" ", "⠀"]);
+
+// How many cells the builder mounts at once. Each is rendered at SS x the
+// target size, so an 8x8 grid is already 224x480 logical pixels at font size
+// 11 - and a cell the window cannot fit snapshots back empty. Baking the set in
+// batches this size keeps the tree inside a phone in portrait no matter how
+// many glyphs the atlas grows to; only the cache write waits for the last one.
+const BUILDER_COLS = 8;
+const BUILDER_ROWS = 8;
+const BATCH = BUILDER_COLS * BUILDER_ROWS;
+const BATCHES = Math.ceil(FONT_COUNT / BATCH);
+
 export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
   let cell = measureText("M", { fontFamily: FONT, fontSize: FONT_SIZE });
   let cellW = Math.ceil(cell.width);
@@ -235,162 +285,215 @@ export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
   let hiW = cellW * SS;
   let hiH = cellH * SS;
 
-  // Only the font-baked cells need a node in the tree; the box-drawing range
-  // is drawn into the finished atlas below.
-  let refs: { id: number }[] = new Array(FONT_COUNT);
+  // Supersampled coverage for every font-baked cell. Collected batch by batch
+  // and kept until the last one lands, because the phase search settles on one
+  // baseline for the whole set. The box-drawing range needs no source: it is
+  // drawn straight into the finished atlas.
+  let srcs: Source[] = new Array(FONT_COUNT);
+  // Cell count and node refs for the batch currently mounted.
+  let [batch, setBatch] = createSignal(0);
+  let refs: { id: number }[] = [];
+  let busy = false;
   let done = false;
 
+  let batchLen = (b: number) => Math.min(BATCH, FONT_COUNT - b * BATCH);
+
+  // Every source is in: pick phases, lay the cells out in the atlas, draw the
+  // box range at the cell size the bake settled on, and hand it over.
+  let finish = () => {
+    let pw = Math.floor(srcs[0].width / SS);
+    let ph = Math.floor(srcs[0].height / SS);
+
+    // Score every (dx, dy) phase for every glyph up front. Phases that
+    // lose ink off an edge score zero so they can never win.
+    let scores = new Float64Array(FONT_COUNT * SS * SS);
+    for (let i = 0; i < FONT_COUNT; i++) {
+      let full = ink(downsample(srcs[i], pw, ph, 0, 0));
+      for (let dy = 0; dy < SS; dy++) {
+        for (let dx = 0; dx < SS; dx++) {
+          let c = downsample(srcs[i], pw, ph, dx, dy);
+          scores[(i * SS + dy) * SS + dx] =
+            ink(c) < full * 0.995 ? 0 : energy(c);
+        }
+      }
+    }
+
+    // One vertical phase for the whole set - glyphs share a baseline, and
+    // letting it vary per glyph would make the text bounce line to line.
+    // Horizontal phase is chosen per glyph, which is exactly what hinting
+    // does: it moves each glyph's stems onto the pixel grid without
+    // touching the advance, so the cell rhythm is untouched.
+    let bestDy = 0;
+    let bestTotal = -1;
+    for (let dy = 0; dy < SS; dy++) {
+      let total = 0;
+      for (let i = 0; i < FONT_COUNT; i++) {
+        let b = 0;
+        for (let dx = 0; dx < SS; dx++)
+          b = Math.max(b, scores[(i * SS + dy) * SS + dx]);
+        total += b;
+      }
+      if (total > bestTotal) {
+        bestTotal = total;
+        bestDy = dy;
+      }
+    }
+
+    let atlasW = ATLAS_COLS * pw;
+    let atlasH = ATLAS_ROWS * ph;
+    let atlas = new Uint8Array(atlasW * atlasH * 4);
+    let blank = 0;
+
+    // Coverage for one cell, written to all three color channels; the
+    // shader only reads red, but a grey atlas is far easier to eyeball in
+    // a texture dump.
+    let put = (i: number, c: Uint8Array) => {
+      let ox = (i % ATLAS_COLS) * pw;
+      let oy = Math.floor(i / ATLAS_COLS) * ph;
+      for (let y = 0; y < ph; y++) {
+        for (let x = 0; x < pw; x++) {
+          let cov = c[y * pw + x];
+          let d = ((oy + y) * atlasW + (ox + x)) * 4;
+          atlas[d] = cov;
+          atlas[d + 1] = cov;
+          atlas[d + 2] = cov;
+          atlas[d + 3] = 255;
+        }
+      }
+    };
+
+    for (let i = 0; i < FONT_COUNT; i++) {
+      let bestDx = 0;
+      let b = -1;
+      for (let dx = 0; dx < SS; dx++) {
+        let s = scores[(i * SS + bestDy) * SS + dx];
+        if (s > b) {
+          b = s;
+          bestDx = dx;
+        }
+      }
+
+      let c = downsample(srcs[i], pw, ph, bestDx, bestDy);
+      if (ink(c) === 0 && !BLANK_BY_DESIGN.has(CELLS[i].ch)) blank++;
+      put(i, c);
+    }
+
+    // An empty cell means the window could not fit the batch grid, or - for
+    // the ranges baked from ICON_FONT - that the alias never registered and
+    // the family fell back to something without those glyphs. Cheap to
+    // detect here, and silent corruption would otherwise be cached.
+    if (blank > 0)
+      console.log(
+        `[atlas] WARNING: ${blank} of ${FONT_COUNT} glyphs baked empty - the ` +
+          `${BUILDER_COLS * hiW}x${BUILDER_ROWS * hiH} batch grid may not fit ` +
+          `the window, or "${ICON_FONT}" may not be registered`,
+      );
+
+    // The drawn range: no snapshot, no phase search, just coverage laid
+    // down on the pixel grid at the cell size the bake settled on.
+    for (let cp = BOX_FIRST; cp <= BOX_LAST; cp++)
+      put(BOX_BASE + cp - BOX_FIRST, drawBoxGlyph(cp, pw, ph)!);
+
+    props.onReady({
+      data: atlas,
+      atlasW,
+      atlasH,
+      cellW: pw,
+      cellH: ph,
+      cols: ATLAS_COLS,
+      count: COUNT,
+    });
+  };
+
+  // postLayout fires every frame, so this runs until the mounted batch has all
+  // its refs, captures it, then advances - which re-renders the tree with the
+  // next batch and brings us back here on a later frame.
   onLayout(() => {
-    if (done) return;
-    for (let i = 0; i < FONT_COUNT; i++) if (!refs[i]) return;
-    done = true;
+    if (done || busy) return;
+    let b = untrack(batch);
+    let n = batchLen(b);
+    for (let i = 0; i < n; i++) if (!refs[i]) return;
+    busy = true;
 
-    Promise.all(refs.map((r) => captureSnapshot(r.id)))
+    Promise.all(refs.slice(0, n).map((r) => captureSnapshot(r.id)))
       .then((snaps) => {
-        let pw = Math.floor(snaps[0].width / SS);
-        let ph = Math.floor(snaps[0].height / SS);
-        let texes = snaps.map((s) => readTexture(s.id));
-
-        // Score every (dx, dy) phase for every glyph up front. Phases that
-        // lose ink off an edge score zero so they can never win.
-        let scores = new Float64Array(FONT_COUNT * SS * SS);
-        for (let i = 0; i < FONT_COUNT; i++) {
-          let full = ink(downsample(texes[i], pw, ph, 0, 0));
-          for (let dy = 0; dy < SS; dy++) {
-            for (let dx = 0; dx < SS; dx++) {
-              let c = downsample(texes[i], pw, ph, dx, dy);
-              scores[(i * SS + dy) * SS + dx] =
-                ink(c) < full * 0.995 ? 0 : energy(c);
-            }
-          }
-        }
-
-        // One vertical phase for the whole set - glyphs share a baseline, and
-        // letting it vary per glyph would make the text bounce line to line.
-        // Horizontal phase is chosen per glyph, which is exactly what hinting
-        // does: it moves each glyph's stems onto the pixel grid without
-        // touching the advance, so the cell rhythm is untouched.
-        let bestDy = 0;
-        let bestTotal = -1;
-        for (let dy = 0; dy < SS; dy++) {
-          let total = 0;
-          for (let i = 0; i < FONT_COUNT; i++) {
-            let b = 0;
-            for (let dx = 0; dx < SS; dx++)
-              b = Math.max(b, scores[(i * SS + dy) * SS + dx]);
-            total += b;
-          }
-          if (total > bestTotal) {
-            bestTotal = total;
-            bestDy = dy;
-          }
-        }
-
-        let atlasW = ATLAS_COLS * pw;
-        let atlasH = ATLAS_ROWS * ph;
-        let atlas = new Uint8Array(atlasW * atlasH * 4);
-        let blank = 0;
-
-        // Coverage for one cell, written to all three color channels; the
-        // shader only reads red, but a grey atlas is far easier to eyeball in
-        // a texture dump.
-        let put = (i: number, c: Uint8Array) => {
-          let ox = (i % ATLAS_COLS) * pw;
-          let oy = Math.floor(i / ATLAS_COLS) * ph;
-          for (let y = 0; y < ph; y++) {
-            for (let x = 0; x < pw; x++) {
-              let cov = c[y * pw + x];
-              let d = ((oy + y) * atlasW + (ox + x)) * 4;
-              atlas[d] = cov;
-              atlas[d + 1] = cov;
-              atlas[d + 2] = cov;
-              atlas[d + 3] = 255;
-            }
-          }
-        };
-
-        for (let i = 0; i < FONT_COUNT; i++) {
-          let bestDx = 0;
-          let b = -1;
-          for (let dx = 0; dx < SS; dx++) {
-            let s = scores[(i * SS + bestDy) * SS + dx];
-            if (s > b) {
-              b = s;
-              bestDx = dx;
-            }
-          }
-
-          let c = downsample(texes[i], pw, ph, bestDx, bestDy);
-          if (ink(c) === 0 && CHARS[i] !== " ") blank++;
-          put(i, c);
+        for (let i = 0; i < n; i++) {
+          let tex = readTexture(snaps[i].id);
+          // Keep the red channel only: it is all the bake reads, and every
+          // source stays resident until the last batch lands.
+          let cov = new Uint8Array(tex.width * tex.height);
+          for (let p = 0; p < cov.length; p++) cov[p] = tex.data[p * 4];
+          srcs[b * BATCH + i] = {
+            data: cov,
+            width: tex.width,
+            height: tex.height,
+          };
           destroyTexture(snaps[i].id);
         }
-
-        // The builder lays out FONT_COUNT cells at SS x size; if the window
-        // cannot fit that, snapshots come back clipped and glyphs land empty.
-        // Cheap to detect here, and silent corruption would otherwise be
-        // cached.
-        if (blank > 0)
-          console.log(
-            `[atlas] WARNING: ${blank} glyphs baked empty - the ${
-              ATLAS_COLS * hiW
-            }x${BUILDER_ROWS * hiH} builder tree may not fit the window`,
-          );
-
-        // The drawn range: no snapshot, no phase search, just coverage laid
-        // down on the pixel grid at the cell size the bake settled on.
-        for (let cp = BOX_FIRST; cp <= BOX_LAST; cp++)
-          put(BOX_BASE + cp - BOX_FIRST, drawBoxGlyph(cp, pw, ph)!);
-
-        props.onReady({
-          data: atlas,
-          atlasW,
-          atlasH,
-          cellW: pw,
-          cellH: ph,
-          cols: ATLAS_COLS,
-          count: COUNT,
-        });
+        refs = [];
+        busy = false;
+        if (b + 1 < BATCHES) setBatch(b + 1);
+        else {
+          done = true;
+          finish();
+        }
       })
       .catch((e) => console.log(`[atlas] failed: ${e}`));
   });
 
+  // The cells of the current batch, laid out in the batch grid. Reading batch()
+  // here is what swaps the tree over once a batch has been captured.
+  let grid = () => {
+    let b = batch();
+    let start = b * BATCH;
+    let n = batchLen(b);
+    return Array.from(
+      { length: Math.ceil(n / BUILDER_COLS) },
+      (_, row) => (
+        <view flexDirection="row" flexShrink={0}>
+          {CELLS.slice(
+            start + row * BUILDER_COLS,
+            start + Math.min(n, (row + 1) * BUILDER_COLS),
+          ).map((c, i) => (
+            <view
+              ref={(node: { id: number }) =>
+                (refs[row * BUILDER_COLS + i] = node)
+              }
+              width={hiW}
+              height={hiH}
+              flexShrink={0}
+            >
+              <d-rect color="#000000" />
+              <d-text
+                x={0}
+                y={0}
+                w={hiW}
+                fontFamily={c.font}
+                fontSize={FONT_SIZE * SS}
+                fontWeight={400}
+                color="#ffffff"
+              >
+                {c.ch}
+              </d-text>
+            </view>
+          ))}
+        </view>
+      ),
+    );
+  };
+
   return (
     <view flexDirection="column" flexShrink={0}>
-      {Array.from({ length: BUILDER_ROWS }, (_, row) => (
-        <view flexDirection="row" flexShrink={0}>
-          {CHARS.slice(row * ATLAS_COLS, row * ATLAS_COLS + ATLAS_COLS).map(
-            (ch, i) => (
-              <view
-                ref={(n: { id: number }) => (refs[row * ATLAS_COLS + i] = n)}
-                width={hiW}
-                height={hiH}
-                flexShrink={0}
-              >
-                <d-rect color="#000000" />
-                <d-text
-                  x={0}
-                  y={0}
-                  w={hiW}
-                  fontFamily={FONT}
-                  fontSize={FONT_SIZE * SS}
-                  fontWeight={400}
-                  color="#ffffff"
-                >
-                  {ch}
-                </d-text>
-              </view>
-            ),
-          )}
-        </view>
-      ))}
+      {grid()}
     </view>
   );
 }
 
 const EXTRA_CELL = new Map<number, number>();
 for (let i = 0; i < EXTRAS.length; i++)
-  EXTRA_CELL.set(EXTRAS[i], ASCII_COUNT + i);
+  EXTRA_CELL.set(EXTRAS[i], EXTRA_BASE + i);
+for (let i = 0; i < ICON_EXTRAS.length; i++)
+  EXTRA_CELL.set(ICON_EXTRAS[i], ICON_EXTRA_BASE + i);
 
 // Codepoints with no cell of their own but a close enough stand-in among the
 // ones that do. Written as codepoints and resolved through glyphFor, so an
@@ -417,30 +520,19 @@ const ALIASES: Record<number, number> = {
   0x25b8: 0x25b6,
   0x25be: 0x25bc,
   0x25c2: 0x25c0,
-  0xe0b0: 0x25b6, // powerline separators -> triangles
-  0xe0b1: 0x3e,
-  0xe0b2: 0x25c0,
-  0xe0b3: 0x3c,
 };
 
-// Codepoint -> atlas cell. The ASCII block is a subtraction, the drawn box
-// range an offset, the extras a table lookup; everything else resolves to a
-// stand-in that does exist, or to '?'.
+// Codepoint -> atlas cell. The ASCII block is a subtraction, the drawn box and
+// braille ranges are offsets, the extras a table lookup; everything else
+// resolves to a stand-in that does exist, or to '?'.
 export function glyphFor(cp: number): number {
   if (cp >= ASCII_FIRST && cp <= ASCII_LAST) return cp - ASCII_FIRST;
   if (cp >= BOX_FIRST && cp <= BOX_LAST) return BOX_BASE + cp - BOX_FIRST;
+  if (cp >= BRAILLE_FIRST && cp < BRAILLE_FIRST + BRAILLE_COUNT)
+    return BRAILLE_BASE + cp - BRAILLE_FIRST;
   let cell = EXTRA_CELL.get(cp);
   if (cell !== undefined) return cell;
   let alias = ALIASES[cp];
   if (alias !== undefined) return glyphFor(alias);
-  // Braille is what TUI graphs plot with (btop, gping) and neither the font
-  // nor the drawn range has any of it. A shade block picked by dot count keeps
-  // a sparkline reading as a sparkline instead of as a row of '?'.
-  if (cp >= 0x2800 && cp <= 0x28ff) {
-    let dots = 0;
-    for (let bits = cp - 0x2800; bits; bits >>= 1) dots += bits & 1;
-    if (dots === 0) return 0;
-    return glyphFor(dots <= 2 ? 0x2591 : dots <= 5 ? 0x2592 : 0x2593);
-  }
   return 0x3f - ASCII_FIRST; // ?
 }

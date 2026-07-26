@@ -8,6 +8,11 @@
     "client": "srt client",
     "android": "srt client --android"
   },
+  "solidrt": {
+    "fonts": {
+      "icons": "./assets/fonts/CaskaydiaMonoNerdFontMono-Regular.ttf"
+    }
+  },
   "dependencies": {
     "@solidrt/core": "0.0.38",
     "solid-js": "2.0.0-beta.20"
