@@ -52,7 +52,13 @@ export type LinuxVM = {
   input(data: Uint8Array | string): void
   // Tell the guest the terminal winsize changed.
   resize(cols: number, rows: number): void
+  // Port forwarding: listen on host:hostPort (default host 127.0.0.1) and
+  // deliver each connection to the guest's guestPort. Rejects when the port
+  // cannot be bound; close() the result to stop listening.
+  forward(rule: ForwardRule): Promise<{ close(): void }>
 }
+
+export type ForwardRule = { hostPort: number; guestPort: number; host?: string }
 
 export type LinuxVMOptions = {
   ramMb?: number
@@ -88,13 +94,11 @@ export function bootLinux(images: VMImages, opts: LinuxVMOptions): LinuxVM {
     write: (ptr, data) => inst.writeMemory(ptr, data),
     read: (ptr, len) => inst.readMemory(ptr, len),
   }
-  Object.assign(
-    env,
-    createNetHost(() => netVm, fluxNetBackend(), {
-      log: (m) => console.log(m),
-      wake: opts.onWake,
-    }),
-  )
+  let netHost = createNetHost(() => netVm, fluxNetBackend(), {
+    log: (m) => console.log(m),
+    wake: opts.onWake,
+  })
+  Object.assign(env, netHost.imports)
 
   let wasi: Record<string, (...args: any[]) => any> = {
     // Guest RTC (CLOCK_MONOTONIC / CLOCK_REALTIME both fine as wall time).
@@ -174,5 +178,6 @@ export function bootLinux(images: VMImages, opts: LinuxVMOptions): LinuxVM {
       inst.call("vm_free", ptr)
     },
     resize: (cols, rows) => inst.call("vm_console_resize", cols, rows),
+    forward: (rule) => netHost.forward(rule),
   }
 }

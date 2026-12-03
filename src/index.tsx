@@ -6,12 +6,15 @@
 // stream, feed keystrokes back. Everything about how the terminal looks and
 // behaves lives in terminal.tsx and term.ts.
 
-import { createMemo } from "solid-js";
+import { createMemo, onSettled } from "solid-js";
 import { render, createSignal, windowSize, untrack } from "@solidrt/core";
 
 import { registerDebug } from "sol:dev";
 
-import { bootLinux, loadImages, type VMImages } from "./vm";
+import { bootLinux, loadImages, type ForwardRule, type VMImages } from "./vm";
+
+// Host port -> guest port, see LinuxTerminal.
+const FORWARDS: ForwardRule[] = [{ hostPort: 8080, guestPort: 80 }];
 import { Terminal, type TerminalHandle } from "./terminal";
 import {
   AtlasBuilder,
@@ -44,6 +47,25 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
     if (args?.text) vm.input(args.text);
   });
   registerDebug("read", () => term.read());
+
+  // Port forwards, localhost only: a server in the guest on port 80 is
+  // http://localhost:8080 in a browser on this machine. Released on dispose,
+  // so a reload can bind the port again.
+  onSettled(() => {
+    let listeners: { close(): void }[] = [];
+    let disposed = false;
+    for (let rule of FORWARDS) {
+      vm.forward(rule)
+        .then((l) => (disposed ? l.close() : listeners.push(l)))
+        .catch((e) =>
+          console.log(`[net] forward :${rule.hostPort} -> guest :${rule.guestPort} failed: ${e}`),
+        );
+    }
+    return () => {
+      disposed = true;
+      for (let l of listeners) l.close();
+    };
+  });
 
   return (
     <Terminal

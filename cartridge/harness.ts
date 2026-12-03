@@ -99,7 +99,7 @@ const netVm: NetVM = {
   write: (ptr, data) => mem().set(data, ptr),
   read: (ptr, len) => mem().slice(ptr, ptr + len),
 }
-Object.assign(env, createNetHost(() => netVm, bunBackend, { log: (m) => console.error(m) }))
+Object.assign(env, createNetHost(() => netVm, bunBackend, { log: (m) => console.error(m) }).imports)
 
 const module = await WebAssembly.compile(wasmBytes)
 inst = await WebAssembly.instantiate(module, { env, wasi_snapshot_preview1: wasi })

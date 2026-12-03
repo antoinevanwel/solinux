@@ -427,7 +427,14 @@ void vm_net_udp_data(int id, const uint8_t *buf, int len)
 
 // --- TCP: terminate the guest side, proxy payload to the host ---------------
 
-enum { T_FREE = 0, T_CONNECTING, T_ESTABLISHED };
+/* T_CONNECTING: guest dialed out, host is connecting the real socket.
+   T_OPENING: inbound (port forward) - we sent the guest a SYN and wait for
+   its SYN,ACK; host bytes already buffer in the ring meanwhile. */
+enum { T_FREE = 0, T_CONNECTING, T_ESTABLISHED, T_OPENING };
+
+#define GUEST_IP   0x0a00020fu /* 10.0.2.15: where forwarded connections go */
+#define FWD_PORT0  40000       /* source ports the gateway dials the guest from */
+#define FWD_PORTS  20000
 
 typedef struct {
     int state;
@@ -662,6 +669,24 @@ static void tcp_input(const uint8_t *ip, int ihl, int tot,
     t->stamp = ++lru_tick;
     t->gwin = win;
 
+    if (t->state == T_OPENING) {
+        /* Inbound handshake: only the guest's SYN,ACK for our SYN moves it.
+           (A refusal arrives as RST and was handled above.) */
+        if ((flags & 0x12) != 0x12 || ack != t->snd_next)
+            return;
+        t->rcv_next = seq + 1; /* consume the guest's SYN */
+        t->snd_una = ack;
+        t->state = T_ESTABLISHED;
+        t->need_ack = TRUE; /* completes the handshake; polled below */
+        tcp_flow_poll(t);
+        return;
+    }
+    if ((flags & 0x02) && t->state == T_ESTABLISHED) {
+        t->need_ack = TRUE; /* duplicate SYN,ACK: our ACK was lost, re-ack */
+        tcp_flow_poll(t);
+        return;
+    }
+
     if (flags & 0x10) {
         if (seq_lt(t->snd_una, ack) && seq_leq(ack, t->snd_next))
             t->snd_una = ack;
@@ -732,13 +757,67 @@ int vm_net_tcp_data(int id, const uint8_t *buf, int len)
     if (id < 0 || id >= TCP_MAX)
         return len;
     TcpFlow *t = &tcp_flows[id];
-    if (t->state != T_ESTABLISHED)
+    if (t->state != T_ESTABLISHED && t->state != T_OPENING)
         return len; /* stale push for a dead flow: discard */
     int n = ring_put(t, buf, len);
     if (n < len)
         t->paused = TRUE;
     tcp_flow_poll(t);
     return n;
+}
+
+/* Port forwarding: the host accepted a connection and wants it delivered to
+   the guest's `port`. Opens a flow from 10.0.2.2:<ephemeral> to
+   10.0.2.15:<port> by sending the guest a SYN. Returns the flow id the host
+   then drives exactly like an outbound one (vm_net_tcp_data / _event, and
+   the host_tcp_* imports back), or -1 when the guest NIC is not up yet.
+   A closed guest port answers RST, which reaches the host as host_tcp_close. */
+__attribute__((export_name("vm_net_tcp_open")))
+int vm_net_tcp_open(int port)
+{
+    static uint32_t next_port;
+    if (!eth_dev || !have_guest_mac || port <= 0 || port > 65535)
+        return -1;
+
+    /* A source port no live flow to this guest port is using. */
+    uint16_t sport = 0;
+    for (int tries = 0; tries < FWD_PORTS && !sport; tries++) {
+        uint16_t p = FWD_PORT0 + next_port++ % FWD_PORTS;
+        BOOL used = FALSE;
+        for (int i = 0; i < TCP_MAX && !used; i++)
+            used = tcp_flows[i].state != T_FREE && tcp_flows[i].rip == GW_IP &&
+                   tcp_flows[i].rport == p && tcp_flows[i].gport == port;
+        if (!used)
+            sport = p;
+    }
+    if (!sport)
+        return -1;
+
+    int slot = -1, evict = -1;
+    uint32_t oldest = 0xffffffffu;
+    for (int i = 0; i < TCP_MAX; i++) {
+        if (tcp_flows[i].state == T_FREE) {
+            slot = i;
+            break;
+        }
+        if (tcp_flows[i].stamp < oldest) {
+            oldest = tcp_flows[i].stamp;
+            evict = i;
+        }
+    }
+    if (slot < 0) {
+        tcp_free(&tcp_flows[evict], TRUE, TRUE);
+        slot = evict;
+    }
+    TcpFlow *t = &tcp_flows[slot];
+    *t = (TcpFlow){ .state = T_OPENING, .gip = GUEST_IP, .rip = GW_IP,
+                    .gport = port, .rport = sport,
+                    .snd_next = isn, .snd_una = isn, .gwin = 0,
+                    .ring = malloc(RING_SIZE), .stamp = ++lru_tick };
+    isn += 0x3941;
+    tcp_emit(t, 0x02, NULL, 0); /* SYN (rcv_next 0 is ignored without ACK) */
+    t->snd_next++;              /* our SYN consumes one seq */
+    return slot;
 }
 
 // --- entry points from vm.c -------------------------------------------------

@@ -30,9 +30,16 @@ export type UdpSocket = {
   send(d: Uint8Array, host: string, port: number): void
   close(): void
 }
+// An accepted inbound connection, not yet wired: attach() starts reading
+// into the handlers and returns the socket.
+export type TcpAccept = (h: TcpHandlers) => TcpSocket
+export type TcpListener = { close(): void }
 export type NetBackend = {
   // Must reject (or call handlers.close) on failure, never yield a dead socket.
   tcpConnect(host: string, port: number, h: TcpHandlers): Promise<TcpSocket>
+  // Optional, for port forwarding: listen on host:port, one call per accepted
+  // connection. Rejects when the port cannot be bound.
+  tcpListen?(host: string, port: number, onAccept: (accept: TcpAccept) => void): Promise<TcpListener>
   udpOpen(onData: (d: Uint8Array) => void): Promise<UdpSocket>
   // Optional ping proxy: resolve the echo reply payload, or null when the
   // host timed out / the platform has no unprivileged ICMP.
@@ -132,33 +139,41 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
     }
   }
 
-  return {
+  let newEntry = (id: number): TcpEntry => {
+    let entry: TcpEntry = {
+      sock: null,
+      earlyOut: [],
+      stash: [],
+      paused: false,
+      closed: false,
+      shutdownEarly: false,
+    }
+    tcp.set(id, entry)
+    return entry
+  }
+
+  // Remote side of a flow, the same for both directions of dial.
+  let remoteHandlers = (id: number, entry: TcpEntry): TcpHandlers => ({
+    data: (d) => {
+      if (tcp.get(id) !== entry || entry.closed) return
+      if (entry.paused) entry.stash.push(d)
+      else pushTcp(id, entry, d)
+      wake()
+    },
+    close: () => {
+      if (tcp.get(id) !== entry || entry.closed) return
+      entry.closed = true
+      getVm().call("vm_net_tcp_event", id, 1)
+      wake()
+    },
+  })
+
+  let imports = {
     host_tcp_connect: (id: number, ip: number, port: number) => {
-      let entry: TcpEntry = {
-        sock: null,
-        earlyOut: [],
-        stash: [],
-        paused: false,
-        closed: false,
-        shutdownEarly: false,
-      }
-      tcp.set(id, entry)
+      let entry = newEntry(id)
       let host = ipStr(ip)
       backend
-        .tcpConnect(host, port, {
-          data: (d) => {
-            if (tcp.get(id) !== entry || entry.closed) return
-            if (entry.paused) entry.stash.push(d)
-            else pushTcp(id, entry, d)
-            wake()
-          },
-          close: () => {
-            if (tcp.get(id) !== entry || entry.closed) return
-            entry.closed = true
-            getVm().call("vm_net_tcp_event", id, 1)
-            wake()
-          },
-        })
+        .tcpConnect(host, port, remoteHandlers(id, entry))
         .then((sock) => {
           if (tcp.get(id) !== entry || entry.closed) {
             sock.close()
@@ -277,4 +292,27 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
         .catch(() => {})
     },
   }
+
+  // Port forwarding: listen on the host and deliver each accepted connection
+  // to the guest's `guestPort` (net.c's vm_net_tcp_open sends the guest a
+  // SYN). From then on the flow is driven exactly like an outbound one.
+  // Call only once the VM is booted; accepts before the guest NIC is up are
+  // refused (closed at once).
+  let forward = async (rule: { hostPort: number; guestPort: number; host?: string }) => {
+    if (!backend.tcpListen) throw new Error("backend cannot listen")
+    let bind = rule.host ?? "127.0.0.1"
+    return backend.tcpListen(bind, rule.hostPort, (accept) => {
+      // Runs from the listener's async loop, never inside a vm_* call.
+      let id = getVm().call("vm_net_tcp_open", rule.guestPort)
+      if (id < 0) {
+        accept({ data: () => {}, close: () => {} }).close()
+        return
+      }
+      let entry = newEntry(id)
+      entry.sock = accept(remoteHandlers(id, entry))
+      wake()
+    })
+  }
+
+  return { imports, forward }
 }

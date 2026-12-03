@@ -20,6 +20,20 @@ bun run test    # tests
 - [src/net.ts](src/net.ts), [src/nethost.ts](src/nethost.ts): guest networking
 - [cartridge/](cartridge/): builds the wasm module and the boot images
 
+## Port forwarding
+
+`localhost:8080` on the host goes to port 80 in the guest, so a web server
+in the VM can be opened in a browser:
+
+```sh
+apk add busybox-extras
+mkdir -p /www && echo hello > /www/index.html
+busybox-extras httpd -p 80 -h /www
+```
+
+Then open http://localhost:8080. The rules are `FORWARDS` in
+[src/index.tsx](src/index.tsx). They only listen on localhost.
+
 ## Storage
 
 The disk image is loaded into memory at boot and never written back, so
