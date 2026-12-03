@@ -74,6 +74,8 @@ const BRAILLE_BASE = ICON_EXTRA_BASE + ICON_EXTRAS.length;
 const FONT_COUNT = BRAILLE_BASE + BRAILLE_COUNT;
 const BOX_BASE = FONT_COUNT;
 const COUNT = FONT_COUNT + BOX_COUNT;
+// Exported for tests: a cache file must carry exactly this many cells.
+export const ATLAS_GLYPH_COUNT = COUNT;
 
 // Atlas texture geometry. Wide rather than tall keeps the texture square-ish;
 // the shader reads the column count as a uniform, so this is free to change.
@@ -105,7 +107,8 @@ export type Atlas = {
   count: number;
 };
 
-// The baked atlas before it becomes a GPU texture: the raw RGBA pixels plus
+// The baked atlas before it becomes a GPU texture: the raw coverage bytes
+// (one per pixel - the "r8" format the texture is created with) plus
 // the geometry needed to slice them back into glyph cells. This is what gets
 // persisted to disk and reconstituted on the next launch. There is no
 // codepoint range in here: glyphFor owns the codepoint-to-cell mapping, and a
@@ -122,9 +125,10 @@ export type AtlasData = {
 };
 
 // The cache holds pixels for one exact glyph set; changing that set (or the
-// bake) means bumping this, which lands the new atlas on a filename of its own
-// and leaves the stale one to be ignored.
-const ATLAS_VERSION = 3;
+// bake, or the pixel format) means bumping this, which lands the new atlas on
+// a filename of its own and leaves the stale one to be ignored. v4: one
+// coverage byte per pixel instead of RGBA.
+const ATLAS_VERSION = 4;
 const ATLAS_CACHE_PATH = `atlas-font${FONT_SIZE}-v${ATLAS_VERSION}.bin`;
 const ATLAS_MAGIC = 0x41544c53; // "ATLS"
 const ATLAS_HEADER_BYTES = 28;
@@ -140,7 +144,7 @@ const ATLAS_HEADER_BYTES = 28;
 const SS = 4;
 
 // Serialize an atlas as a fixed little-endian header (magic plus the six
-// geometry fields) followed by the raw RGBA pixels. Little-endian and
+// geometry fields) followed by the raw coverage bytes. Little-endian and
 // self-describing so the file is portable and self-validating on load.
 function encodeAtlas(d: AtlasData): Uint8Array {
   let out = new Uint8Array(ATLAS_HEADER_BYTES + d.data.length);
@@ -168,7 +172,7 @@ function decodeAtlas(bytes: Uint8Array): AtlasData | undefined {
   let atlasH = dv.getUint32(8, true);
   let count = dv.getUint32(24, true);
   let data = bytes.subarray(ATLAS_HEADER_BYTES);
-  if (data.length !== atlasW * atlasH * 4 || count !== COUNT) return undefined;
+  if (data.length !== atlasW * atlasH || count !== COUNT) return undefined;
   return {
     data,
     atlasW,
@@ -199,7 +203,13 @@ export async function saveAtlasData(d: AtlasData): Promise<void> {
 export function atlasToTexture(d: AtlasData): Atlas {
   // The label is purely for legibility: it names the texture in the dev
   // server's GPU inventory, where "font-atlas" beats a bare id.
-  let id = createTexture(d.data, d.atlasW, d.atlasH, { label: "font-atlas" });
+  // "r8": the shader reads coverage from red only, so one byte per pixel is
+  // a quarter of the GPU memory (and of the cache file) of RGBA. A texture
+  // dump shows it as red-on-black.
+  let id = createTexture(d.data, d.atlasW, d.atlasH, {
+    format: "r8",
+    label: "font-atlas",
+  });
   return {
     id,
     cellW: d.cellW,
@@ -344,23 +354,16 @@ export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
 
     let atlasW = ATLAS_COLS * pw;
     let atlasH = ATLAS_ROWS * ph;
-    let atlas = new Uint8Array(atlasW * atlasH * 4);
+    let atlas = new Uint8Array(atlasW * atlasH);
     let blank = 0;
 
-    // Coverage for one cell, written to all three color channels; the
-    // shader only reads red, but a grey atlas is far easier to eyeball in
-    // a texture dump.
+    // Coverage for one cell, one byte per pixel (the atlas is "r8").
     let put = (i: number, c: Uint8Array) => {
       let ox = (i % ATLAS_COLS) * pw;
       let oy = Math.floor(i / ATLAS_COLS) * ph;
       for (let y = 0; y < ph; y++) {
         for (let x = 0; x < pw; x++) {
-          let cov = c[y * pw + x];
-          let d = ((oy + y) * atlasW + (ox + x)) * 4;
-          atlas[d] = cov;
-          atlas[d + 1] = cov;
-          atlas[d + 2] = cov;
-          atlas[d + 3] = 255;
+          atlas[(oy + y) * atlasW + (ox + x)] = c[y * pw + x];
         }
       }
     };

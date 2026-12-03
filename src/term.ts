@@ -14,8 +14,13 @@ export type Screen = {
   cursorX: number
   cursorY: number
   cursorVisible: boolean
-  // set on any visible change; consumer clears it after repainting
-  dirty: boolean
+  // The rows whose cells changed since the consumer last called markClean(),
+  // as [dirtyTop, dirtyBottom) - empty when dirtyTop >= dirtyBottom. Cursor
+  // moves alone do not dirty a row: the renderer draws the cursor itself, so
+  // typing on one line repaints that line, not the screen.
+  dirtyTop: number
+  dirtyBottom: number
+  markClean(): void
   write(bytes: Uint8Array): void
   // Resize the grid, reflowing content: soft-wrapped lines are re-joined and
   // re-wrapped at the new width, so a line that overflowed the old width spans
@@ -87,7 +92,15 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
 
   let screen: Screen
 
+  // Widen the dirty row range to cover rows [y0, y1).
+  let touch = (y0: number, y1: number) => {
+    if (y0 < screen.dirtyTop) screen.dirtyTop = y0
+    if (y1 > screen.dirtyBottom) screen.dirtyBottom = y1
+  }
+
   let clearCells = (from: number, to: number) => {
+    if (to <= from) return
+    touch(Math.floor(from / cols), Math.floor((to - 1) / cols) + 1)
     for (let i = from; i < to; i++) {
       chars[i] = 0x20
       fg[i] = curFg
@@ -99,6 +112,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
   // flags move with their rows so a soft-wrapped line that scrolls stays
   // marked as continued.
   let scroll = (k: number, top = regionTop, bottom = regionBottom) => {
+    if (k !== 0) touch(top, bottom)
     let len = cols * (bottom - top)
     let off = cols * top
     if (k > 0) {
@@ -137,6 +151,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
       lineFeed(true)
     }
     let i = cy * cols + cx
+    touch(cy, cy + 1)
     chars[i] = cp
     fg[i] = reverse ? curBg : bold && curFg === DEFAULT_FG ? 0xffffff : curFg
     bg[i] = reverse ? curFg : curBg
@@ -224,6 +239,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
       case "P": { // delete chars in line
         let start = cy * cols
         let count = Math.min(n1, cols - cx)
+        touch(cy, cy + 1)
         chars.copyWithin(start + cx, start + cx + count, start + cols)
         fg.copyWithin(start + cx, start + cx + count, start + cols)
         bg.copyWithin(start + cx, start + cx + count, start + cols)
@@ -233,6 +249,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
       case "@": { // insert blank chars in line
         let start = cy * cols
         let count = Math.min(n1, cols - cx)
+        touch(cy, cy + 1)
         chars.copyWithin(start + cx + count, start + cx, start + cols - count)
         fg.copyWithin(start + cx + count, start + cx, start + cols - count)
         bg.copyWithin(start + cx + count, start + cx, start + cols - count)
@@ -351,7 +368,6 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
       else if ((b & 0xf8) === 0xf0) { u8cp = b & 0x07; u8left = 3 }
       // else: stray continuation byte, drop
     }
-    screen.dirty = true
     screen.cursorX = cx
     screen.cursorY = cy
     screen.cursorVisible = cursorVisible
@@ -475,7 +491,8 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     screen.bg = bg
     screen.cursorX = cx
     screen.cursorY = cy
-    screen.dirty = true
+    screen.dirtyTop = 0
+    screen.dirtyBottom = rows
   }
 
   screen = {
@@ -487,7 +504,13 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     cursorX: 0,
     cursorY: 0,
     cursorVisible: true,
-    dirty: true,
+    // Everything is dirty until the consumer has painted it once.
+    dirtyTop: 0,
+    dirtyBottom: rows,
+    markClean: () => {
+      screen.dirtyTop = rows
+      screen.dirtyBottom = 0
+    },
     write,
     resize,
   }

@@ -14,6 +14,7 @@
         "@solidrt/android-arm64-v8a": "^0.0.90",
         "@solidrt/cli": "0.0.90",
         "@solidrt/flux-types": "0.0.90",
+        "@solidrt/test": "0.0.90",
         "typescript": "^7",
       },
     },
@@ -114,6 +115,8 @@
     "@solidrt/linux-arm64-gnu": ["@solidrt/linux-arm64-gnu@0.0.90", "", { "os": "linux", "cpu": "arm64" }, "sha512-0ZUD1cXQhi1OyookuWlL3q6GepZxiG4Dsl9F42jTa5/sXSBuPoXkpkV8ztXxuj1JnC9Cr5Q7codJby31xWMijQ=="],
 
     "@solidrt/linux-x64-gnu": ["@solidrt/linux-x64-gnu@0.0.90", "", { "os": "linux", "cpu": "x64" }, "sha512-RaRDjK12+OQB/S1Xbseuvno0uu1kPPmz08xDgrkApjLf4ikad+fI4a/mCypklRZBS7/fCSdr7PzbPjeDLmZBtA=="],
+
+    "@solidrt/test": ["@solidrt/test@0.0.90", "", { "peerDependencies": { "@solidrt/core": "0.0.90" } }, "sha512-GvJtPOtrs4WpCxDjLKAJ3Tc2Krg0uSVyGK1FLDHLaYb77gvDAINd8Oyshg1rMvZyvNuRf0E+w50nza9YF/7x3A=="],
 
     "@solidrt/win32-x64-msvc": ["@solidrt/win32-x64-msvc@0.0.90", "", { "os": "win32", "cpu": "x64" }, "sha512-StteNtZS36yOtI+2EsNNCXMlvH+uk+F1mtDFCoFkyFS7EfjAkPXcjXSndcOHIxRFmkE4OiroMgPfwLmJWvFktg=="],
 

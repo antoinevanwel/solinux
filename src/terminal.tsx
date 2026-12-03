@@ -10,11 +10,19 @@
 //   onInput  - keystrokes and VT replies headed for the host process
 //   onResize - the cell grid changed (mount included); tell the process
 //   onFrame  - runs at the top of every frame, before the screen is checked
-//              for changes, so output produced there paints the same frame
+//              for changes, so output produced there paints the same frame.
+//              Returns when it next needs a frame: 0 for as soon as possible,
+//              a number of ms, or nothing for "not until something happens".
+//
+// Frames are demand-driven: nothing runs while the screen is idle except a
+// timer for the next cursor blink edge or host wake-up. A frame happens when
+// the host asks for one (its onFrame return, wake()), on input, on output,
+// and on a blink edge.
 
-import { createMemo, createEffect } from "solid-js";
+import { createMemo, createEffect, onCleanup } from "solid-js";
 import {
   onFrame,
+  requestFrame,
   displayScale,
   windowSize,
   setFocus,
@@ -26,9 +34,9 @@ import {
   createShaderTexture,
   uploadTexture,
   resizeTexture,
+  setTargetParams,
   setTargetSize,
 } from "@solidrt/core/gpu";
-import { requestFrame } from "flux:rendertree";
 
 import { createScreen, DEFAULT_BG, type Screen } from "./term";
 import { TERMINAL_FRAG } from "./shaders/terminal-frag";
@@ -54,17 +62,22 @@ const KEYSEQ: Record<string, string> = {
   PageDown: "\x1b[6~",
 };
 
-// Grid bounds and window padding, in device pixels. The floors guard
+// Grid floors and window padding, in device pixels. The grid fills the
+// window with as many whole cells as fit; there is no ceiling, so a tall or
+// wide window gets every row and column it has room for. The floors guard
 // degenerate sizes only; keep them small enough that a phone in portrait
 // never gets a grid wider than its window.
 const MIN_COLS = 20;
-const MAX_COLS = 200;
 const MIN_ROWS = 10;
-const MAX_ROWS = 80;
 const PADDING = 24;
 
 // Cursor block color when the cell under it has the default background.
 const CURSOR = 0xd8dee9;
+
+// Cursor blink, in ms of frame time: on for the first BLINK_ON of every
+// BLINK_PERIOD. Time-based, so the rate does not follow the refresh rate.
+const BLINK_PERIOD = 1250;
+const BLINK_ON = 750;
 
 export type TerminalHandle = {
   // Feed process output into the screen model. Painting happens on the next
@@ -73,10 +86,9 @@ export type TerminalHandle = {
   // The visible screen as text, trailing blanks trimmed (tests, debug tools).
   read(): string;
   // Request a frame when something changed outside the byte stream (silent
-  // network I/O, say). Cheap and coalesced. Belt-and-braces in practice: a
-  // registered onFrame is a standing frame request, so the loop below is
-  // already running every frame and would step the host anyway - this only
-  // matters if the terminal ever stops driving onFrame.
+  // network I/O, say), so the host's onFrame runs. Cheap and coalesced. The
+  // frame loop is demand-driven, so a host event that nothing else turns
+  // into a frame needs this to be seen promptly.
   wake(): void;
   // Give the terminal keyboard focus.
   focus(): void;
@@ -87,7 +99,7 @@ export type TerminalProps = {
   onReady?: (term: TerminalHandle) => void;
   onInput?: (data: Uint8Array | string) => void;
   onResize?: (cols: number, rows: number) => void;
-  onFrame?: (tick: number, frame: number, rate: number) => void;
+  onFrame?: (tick: number, frame: number, rate: number) => number | void;
 };
 
 export function Terminal(props: TerminalProps) {
@@ -100,143 +112,167 @@ export function Terminal(props: TerminalProps) {
   // sub-cell drag produces no churn - and that transition is what drives a
   // rebuild.
   let cols = createMemo(() =>
-    Math.min(
-      MAX_COLS,
-      Math.max(
-        MIN_COLS,
-        Math.floor((windowSize().width * displayScale() - PADDING) / cw),
-      ),
+    Math.max(
+      MIN_COLS,
+      Math.floor((windowSize().width * displayScale() - PADDING) / cw),
     ),
   );
   let rows = createMemo(() =>
-    Math.min(
-      MAX_ROWS,
-      Math.max(
-        MIN_ROWS,
-        Math.floor((windowSize().height * displayScale() - PADDING) / ch),
-      ),
+    Math.max(
+      MIN_ROWS,
+      Math.floor((windowSize().height * displayScale() - PADDING) / ch),
     ),
   );
 
-  // Current grid size and cell buffers; the render loop and repaint close
-  // over these mutable bindings. The GPU ids below are stable for the
+  // Current grid size and the cell buffer the render loop and repaint close
+  // over. Four uint32 per cell (glyph index, fg, bg, unused) - the
+  // "rgba32ui" texel the shader reads. The GPU ids below are stable for the
   // component's whole life (resizes happen in place), so the owner-scoped
   // auto-free from @solidrt/core covers disposal - no manual cleanup.
   let curCols = untrack(cols);
   let curRows = untrack(rows);
-  let n = curCols * curRows;
-  let glyphBuf = new Uint8Array(n * 4);
-  let fgBuf = new Uint8Array(n * 4);
-  let bgBuf = new Uint8Array(n * 4);
-  // The labels name these three in the dev server's GPU inventory, where
-  // "cells-fg" beats a bare id.
-  let glyphTex = createMutableTexture(glyphBuf, curCols, curRows, {
-    label: "cells-glyph",
-  });
-  let fgTex = createMutableTexture(fgBuf, curCols, curRows, {
-    label: "cells-fg",
-  });
-  let bgTex = createMutableTexture(bgBuf, curCols, curRows, {
-    label: "cells-bg",
+  let cells = new Uint32Array(curCols * curRows * 4);
+  // The label names it in the dev server's GPU inventory (and in tests).
+  let cellTex = createMutableTexture(cells, curCols, curRows, {
+    format: "rgba32ui",
+    label: "terminal-cells",
   });
 
-  let screen: Screen = createScreen(curCols, curRows, (s) => props.onInput?.(s));
+  // VT replies (cursor position reports) go back to the guest like keystrokes.
+  let screen: Screen = createScreen(curCols, curRows, (s) => {
+    props.onInput?.(s);
+    requestFrame();
+  });
 
-  // The three cell textures are bound as sampler inputs, which makes them live
-  // dependencies of this pass: uploading to any of them re-renders the shader
-  // on its own. Nothing else drives it - the uniforms here are fixed for the
-  // component's life (a resize goes through setTargetSize, not params).
+  // The cell texture is bound as a sampler input, which makes it a live
+  // dependency of this pass: uploading to it re-renders the shader on its
+  // own. The cursor uniforms are the only params that change after this.
   let shaderId = createShaderTexture(
     TERMINAL_FRAG,
     curCols * cw,
     curRows * ch,
-    { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols },
+    {
+      uCellW: cw,
+      uCellH: ch,
+      uAtlasCols: atlas.cols,
+      uCursor: [-1, -1],
+      uDefaultBg: DEFAULT_BG,
+      uCursorColor: CURSOR,
+    },
     {
       label: "terminal-pass",
-      textures: { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
+      textures: { atlasTex: atlas.id, cellTex },
     },
   );
 
-  let repaint = (cursorOn: boolean) => {
-    let ci =
-      screen.cursorVisible && cursorOn
-        ? screen.cursorY * curCols + screen.cursorX
-        : -1;
-    for (let i = 0; i < n; i++) {
-      let fg = screen.fg[i];
-      let bg = screen.bg[i];
-      if (i === ci) {
-        let t = fg;
-        fg = bg;
-        bg = t === DEFAULT_BG ? CURSOR : t;
-      }
-      // Cell index across red and green: the atlas outgrew a single byte once
-      // it stopped being ASCII-only (see atlas.tsx).
-      let g = glyphFor(screen.chars[i]);
-      glyphBuf[i * 4] = g & 255;
-      glyphBuf[i * 4 + 1] = g >> 8;
-      glyphBuf[i * 4 + 3] = 255;
-      fgBuf[i * 4] = (fg >> 16) & 255;
-      fgBuf[i * 4 + 1] = (fg >> 8) & 255;
-      fgBuf[i * 4 + 2] = fg & 255;
-      fgBuf[i * 4 + 3] = 255;
-      bgBuf[i * 4] = (bg >> 16) & 255;
-      bgBuf[i * 4 + 1] = (bg >> 8) & 255;
-      bgBuf[i * 4 + 2] = bg & 255;
-      bgBuf[i * 4 + 3] = 255;
+  // Re-encode the rows the screen model marked dirty and upload just that
+  // band of the texture. Typing on one line costs one row; a scroll still
+  // costs the scrolled region.
+  let paintDirty = () => {
+    let y0 = screen.dirtyTop;
+    let y1 = Math.min(screen.dirtyBottom, curRows);
+    screen.markClean();
+    if (y0 >= y1) return;
+    let { chars, fg, bg } = screen;
+    let end = y1 * curCols;
+    for (let i = y0 * curCols; i < end; i++) {
+      let o = i * 4;
+      cells[o] = glyphFor(chars[i]);
+      cells[o + 1] = fg[i];
+      cells[o + 2] = bg[i];
     }
-    // Each upload marks the shader's sampler input dirty, so the pass
-    // re-renders once for the batch - no repaint nudge of our own.
-    uploadTexture(glyphTex, glyphBuf);
-    uploadTexture(fgTex, fgBuf);
-    uploadTexture(bgTex, bgBuf);
+    uploadTexture(cellTex, cells.subarray(y0 * curCols * 4, end * 4), {
+      x: 0,
+      y: y0,
+      width: curCols,
+      height: y1 - y0,
+    });
   };
+
+  // The cursor cell as the shader sees it; written only when it changes.
+  let cursorX = -1;
+  let cursorY = -1;
+  let paintCursor = (on: boolean) => {
+    let show = on && screen.cursorVisible;
+    let x = show ? screen.cursorX : -1;
+    let y = show ? screen.cursorY : -1;
+    if (x === cursorX && y === cursorY) return;
+    cursorX = x;
+    cursorY = y;
+    setTargetParams(shaderId, { uCursor: [x, y] });
+  };
+
+  let blinkOn = (tick: number) => tick % BLINK_PERIOD < BLINK_ON;
 
   // On a column/row-count change: resize the screen model and the GPU
   // resources in place (same ids, so the <texture> element and the shader's
-  // sampler bindings are untouched), repaint, then tell the host.
+  // sampler binding are untouched), repaint, then tell the host.
   createEffect(
     () => [cols(), rows()] as const,
     ([c, r]) => {
       if (c === curCols && r === curRows) return;
       curCols = c;
       curRows = r;
-      n = c * r;
-      glyphBuf = new Uint8Array(n * 4);
-      fgBuf = new Uint8Array(n * 4);
-      bgBuf = new Uint8Array(n * 4);
-      resizeTexture(glyphTex, glyphBuf, c, r);
-      resizeTexture(fgTex, fgBuf, c, r);
-      resizeTexture(bgTex, bgBuf, c, r);
+      cells = new Uint32Array(c * r * 4);
+      resizeTexture(cellTex, cells, c, r);
 
-      screen.resize(c, r);
+      screen.resize(c, r); // marks every row dirty
       setTargetSize(shaderId, c * cw, r * ch);
 
-      // Paint the resized content now, instead of waiting for the
-      // demand-gated frame loop (which may not run while the host is idle
-      // and would leave the resized grid blank).
-      repaint(true);
+      // Paint the resized content now rather than on the next frame.
+      paintDirty();
+      paintCursor(true);
 
       props.onResize?.(c, r);
     },
   );
 
-  // Repaint whenever the screen changed, and blink the cursor. The runtime
-  // keeps calling onFrame at the refresh cadence via idle ticks even when we
-  // present nothing, so props.onFrame keeps getting called for a host that is
-  // busy with no console output - no need to force a repaint to stay
-  // scheduled.
-  let lastBlink = true;
-  onFrame((ms, frame, rate) => {
-    props.onFrame?.(ms, frame, rate);
-
-    let blink = frame % 75 < 45;
-    if (screen.dirty || blink !== lastBlink) {
-      screen.dirty = false;
-      lastBlink = blink;
-      repaint(blink);
+  // One pending wake-up timer at most: the next blink edge or the host's
+  // requested step, whichever comes first.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wakeIn = (ms: number) => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    if (ms <= 0) {
+      requestFrame();
+      return;
     }
-  });
+    if (ms === Infinity) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      requestFrame();
+    }, Math.ceil(ms));
+  };
+  onCleanup(() => timer !== undefined && clearTimeout(timer));
+
+  // `demand: false`: called on every frame the runtime runs, but asks for
+  // none itself, so an idle terminal presents nothing. Each run decides when
+  // the next one is needed and arms exactly that.
+  onFrame(
+    (tick, frame, rate) => {
+      let hostWait = props.onFrame?.(tick, frame, rate);
+      paintDirty();
+      let on = blinkOn(tick);
+      paintCursor(on);
+
+      let phase = tick % BLINK_PERIOD;
+      // +1: land just past the edge, not a hair before it.
+      let toEdge = screen.cursorVisible
+        ? (on ? BLINK_ON : BLINK_PERIOD) - phase + 1
+        : Infinity;
+      wakeIn(Math.min(typeof hostWait === "number" ? hostWait : Infinity, toEdge));
+    },
+    { demand: false },
+  );
+  // The first frame: paint the initial screen and start the schedule.
+  requestFrame();
+
+  // Everything bound for the host goes through here, with a frame requested
+  // so the host's onFrame runs and the keystroke reaches it promptly.
+  let input = (data: Uint8Array | string) => {
+    props.onInput?.(data);
+    requestFrame();
+  };
 
   // Keys now bubble from the focused node to the window root, so a key this
   // terminal turns into tty bytes is consumed here - otherwise an app-global
@@ -244,10 +280,9 @@ export function Terminal(props: TerminalProps) {
   // Keys we do not translate keep bubbling.
   let handleKey = (e: KeyEvent) => {
     let send = (data: Uint8Array | string) => {
-      props.onInput?.(data);
+      input(data);
       e.stopPropagation();
     };
-
     let seq = KEYSEQ[e.key];
     if (seq) {
       send(seq);
@@ -270,7 +305,10 @@ export function Terminal(props: TerminalProps) {
   let focus = () => node && setFocus(node.id);
 
   props.onReady?.({
-    write: (bytes) => screen.write(bytes),
+    write: (bytes) => {
+      screen.write(bytes);
+      requestFrame();
+    },
     read: () => {
       let lines: string[] = [];
       for (let y = 0; y < curRows; y++) {
@@ -297,7 +335,7 @@ export function Terminal(props: TerminalProps) {
       }}
       onPointerDown={focus}
       onKeyDown={handleKey}
-      onTextInput={(e) => props.onInput?.(e.text)}
+      onTextInput={(e) => input(e.text)}
       // Everything the OS does to "help" a text field is wrong for a tty: a
       // shell prompt is not a sentence, so auto-capitalization and autocorrect
       // would rewrite commands on the way in. Matters on the phone client,

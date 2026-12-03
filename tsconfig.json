@@ -7,7 +7,7 @@
     "moduleResolution": "bundler",
     "strict": true,
     "skipLibCheck": true,
-    "types": ["@solidrt/flux-types"]
+    "types": ["@solidrt/flux-types", "@solidrt/cli"]
   },
-  "include": ["src"]
+  "include": ["src", "tests"]
 }

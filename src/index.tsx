@@ -58,12 +58,18 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
       // the guest is busy give it most of the frame in bounded slices; when it
       // sleeps (delay > 0) this costs almost nothing. A static terminal
       // renders in well under a millisecond, so a large step budget is safe.
+      // The returned sleep hint is when the VM next needs stepping: 0 means
+      // next frame, otherwise the terminal arms a timer and the app sits
+      // idle until it fires (or input/network wakes it sooner).
       onFrame={() => {
         let t0 = Date.now();
         let delay = 0;
         do {
           delay = vm.step(2_000_000);
         } while (delay === 0 && Date.now() - t0 < 14);
+        // The cartridge caps the hint at 10 ms (MAX_SLEEP_TIME in vm.c);
+        // -1 means no machine, so nothing to step.
+        return delay < 0 ? undefined : delay;
       }}
     />
   );
