@@ -6,7 +6,7 @@
 // stream, feed keystrokes back. Everything about how the terminal looks and
 // behaves lives in terminal.tsx and term.ts.
 
-import { createMemo, onSettled } from "solid-js";
+import { createMemo, onCleanup, onSettled } from "solid-js";
 import { render, createSignal, windowSize, untrack } from "@solidrt/core";
 
 import { registerDebug } from "sol:dev";
@@ -31,20 +31,51 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
   // step() and from async socket completions).
   let term!: TerminalHandle;
 
+  // The VM runs on its own timer, not on the frame loop: the guest sleeps
+  // 10 ms at a time while idle (MAX_SLEEP_TIME in vm.c), and a frame
+  // requested that often is run and presented by the runtime even when it
+  // draws nothing. Stepping from a timer keeps an idle guest off the GPU;
+  // a frame happens only when the guest writes to the console.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let runVm = () => {
+    timer = undefined;
+    // While the guest is busy give it most of a frame's worth of time in
+    // bounded slices, then yield so input and painting get their turn.
+    let t0 = Date.now();
+    let delay = 0;
+    do {
+      delay = vm.step(2_000_000);
+    } while (delay === 0 && Date.now() - t0 < 14);
+    // delay: 0 = more work pending, > 0 = asleep for that long (or until
+    // input), -1 = no machine.
+    if (delay >= 0) timer = setTimeout(runVm, delay);
+  };
+  // Step soon: input arrived or a socket has data for the guest.
+  let kick = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(runVm, 0);
+  };
+  onCleanup(() => timer !== undefined && clearTimeout(timer));
+
   let vm = bootLinux(
     untrack(() => props.images),
     {
       onOutput: (bytes) => term.write(bytes),
-      // Silent network I/O (a TLS handshake) produces no console output; nudge
-      // the frame loop so the guest gets stepped promptly. See vm.ts onWake.
-      onWake: () => term.wake(),
+      // Silent network I/O (a TLS handshake) produces no console output; step
+      // the guest promptly anyway. See vm.ts onWake.
+      onWake: kick,
     },
   );
+
+  kick(); // start the machine
 
   // Dev-only console access for the MCP tools: `type` feeds bytes to the
   // guest tty ("\n" to run), `read` returns the visible screen as text.
   registerDebug("type", (args?: { text?: string }) => {
-    if (args?.text) vm.input(args.text);
+    if (args?.text) {
+      vm.input(args.text);
+      kick();
+    }
   });
   registerDebug("read", () => term.read());
 
@@ -71,28 +102,13 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
     <Terminal
       atlas={props.atlas}
       onReady={(t) => (term = t)}
-      onInput={(data) => vm.input(data)}
+      onInput={(data) => {
+        vm.input(data);
+        kick();
+      }}
       // Fires on mount too, so the guest learns its winsize once and then on
       // every change. The VM keeps running across resizes - no reboot.
       onResize={(cols, rows) => vm.resize(cols, rows)}
-      // Drive the VM from the terminal's frame loop, ahead of its repaint
-      // check, so output produced here lands on screen the same frame. While
-      // the guest is busy give it most of the frame in bounded slices; when it
-      // sleeps (delay > 0) this costs almost nothing. A static terminal
-      // renders in well under a millisecond, so a large step budget is safe.
-      // The returned sleep hint is when the VM next needs stepping: 0 means
-      // next frame, otherwise the terminal arms a timer and the app sits
-      // idle until it fires (or input/network wakes it sooner).
-      onFrame={() => {
-        let t0 = Date.now();
-        let delay = 0;
-        do {
-          delay = vm.step(2_000_000);
-        } while (delay === 0 && Date.now() - t0 < 14);
-        // The cartridge caps the hint at 10 ms (MAX_SLEEP_TIME in vm.c);
-        // -1 means no machine, so nothing to step.
-        return delay < 0 ? undefined : delay;
-      }}
     />
   );
 }

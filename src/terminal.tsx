@@ -4,20 +4,17 @@
 // produces the byte stream - a VM, a pty, a socket, a test fixture all look
 // the same from here.
 //
-// The host wires four things:
+// The host wires three things:
 //   onReady  - hands back a handle to write output bytes in and read the
 //              visible screen back out
 //   onInput  - keystrokes and VT replies headed for the host process
 //   onResize - the cell grid changed (mount included); tell the process
-//   onFrame  - runs at the top of every frame, before the screen is checked
-//              for changes, so output produced there paints the same frame.
-//              Returns when it next needs a frame: 0 for as soon as possible,
-//              a number of ms, or nothing for "not until something happens".
 //
-// Frames are demand-driven: nothing runs while the screen is idle except a
-// timer for the next cursor blink edge or host wake-up. A frame happens when
-// the host asks for one (its onFrame return, wake()), on input, on output,
-// and on a blink edge.
+// Frames are demand-driven: a frame runs only when the picture changes -
+// output written, a resize, a cursor blink edge - so an idle terminal runs
+// no frames between blinks. The host runs its process on its own schedule
+// (timers, I/O callbacks), not on the frame loop: a frame requested just to
+// give the host a turn is still run and presented by the runtime.
 
 import { createMemo, createEffect, onCleanup } from "solid-js";
 import {
@@ -85,8 +82,12 @@ const PADDING = 24;
 // Cursor block color when the cell under it has the default background.
 const CURSOR = 0xd8dee9;
 
-// Cursor blink, in ms of frame time: on for the first BLINK_ON of every
+// Cursor blink, in ms of wall time: on for the first BLINK_ON of every
 // BLINK_PERIOD. Time-based, so the rate does not follow the refresh rate.
+// Date.now(), not the frame tick: across a gap over half a second the tick
+// advances one refresh period, not the gap, and an idle terminal's frames
+// are 500-750 ms apart - the tick would barely move and the blink edge
+// would keep receding. (Under `sol test` Date.now() moves with the frames.)
 const BLINK_PERIOD = 1250;
 const BLINK_ON = 750;
 
@@ -96,11 +97,6 @@ export type TerminalHandle = {
   write(bytes: Uint8Array): void;
   // The visible screen as text, trailing blanks trimmed (tests, debug tools).
   read(): string;
-  // Request a frame when something changed outside the byte stream (silent
-  // network I/O, say), so the host's onFrame runs. Cheap and coalesced. The
-  // frame loop is demand-driven, so a host event that nothing else turns
-  // into a frame needs this to be seen promptly.
-  wake(): void;
   // Give the terminal keyboard focus.
   focus(): void;
 };
@@ -110,7 +106,6 @@ export type TerminalProps = {
   onReady?: (term: TerminalHandle) => void;
   onInput?: (data: Uint8Array | string) => void;
   onResize?: (cols: number, rows: number) => void;
-  onFrame?: (tick: number, frame: number, rate: number) => number | void;
 };
 
 export function Terminal(props: TerminalProps) {
@@ -150,10 +145,7 @@ export function Terminal(props: TerminalProps) {
   });
 
   // VT replies (cursor position reports) go back to the guest like keystrokes.
-  let screen: Screen = createScreen(curCols, curRows, (s) => {
-    props.onInput?.(s);
-    requestFrame();
-  });
+  let screen: Screen = createScreen(curCols, curRows, (s) => props.onInput?.(s));
 
   // The cell texture is bound as a sampler input, which makes it a live
   // dependency of this pass: uploading to it re-renders the shader on its
@@ -213,7 +205,7 @@ export function Terminal(props: TerminalProps) {
     setTargetParams(shaderId, { uCursor: [x, y] });
   };
 
-  let blinkOn = (tick: number) => tick % BLINK_PERIOD < BLINK_ON;
+  let blinkOn = (ms: number) => ms % BLINK_PERIOD < BLINK_ON;
 
   // On a column/row-count change: resize the screen model and the GPU
   // resources in place (same ids, so the <texture> element and the shader's
@@ -238,16 +230,11 @@ export function Terminal(props: TerminalProps) {
     },
   );
 
-  // One pending wake-up timer at most: the next blink edge or the host's
-  // requested step, whichever comes first.
+  // One pending timer at most, for the next cursor blink edge.
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wakeIn = (ms: number) => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    if (ms <= 0) {
-      requestFrame();
-      return;
-    }
     if (ms === Infinity) return;
     timer = setTimeout(() => {
       timer = undefined;
@@ -257,33 +244,29 @@ export function Terminal(props: TerminalProps) {
   onCleanup(() => timer !== undefined && clearTimeout(timer));
 
   // `demand: false`: called on every frame the runtime runs, but asks for
-  // none itself, so an idle terminal presents nothing. Each run decides when
-  // the next one is needed and arms exactly that.
+  // none itself, so an idle terminal presents nothing. Each run arms the
+  // timer for the next blink edge.
   onFrame(
-    (tick, frame, rate) => {
-      let hostWait = props.onFrame?.(tick, frame, rate);
+    () => {
       paintDirty();
-      let on = blinkOn(tick);
+      let now = Date.now();
+      let on = blinkOn(now);
       paintCursor(on);
 
-      let phase = tick % BLINK_PERIOD;
+      let phase = now % BLINK_PERIOD;
       // +1: land just past the edge, not a hair before it.
       let toEdge = screen.cursorVisible
         ? (on ? BLINK_ON : BLINK_PERIOD) - phase + 1
         : Infinity;
-      wakeIn(Math.min(typeof hostWait === "number" ? hostWait : Infinity, toEdge));
+      wakeIn(toEdge);
     },
     { demand: false },
   );
   // The first frame: paint the initial screen and start the schedule.
   requestFrame();
 
-  // Everything bound for the host goes through here, with a frame requested
-  // so the host's onFrame runs and the keystroke reaches it promptly.
-  let input = (data: Uint8Array | string) => {
-    props.onInput?.(data);
-    requestFrame();
-  };
+  // Everything bound for the host goes through here.
+  let input = (data: Uint8Array | string) => props.onInput?.(data);
 
   // Clipboard text goes to the host as if typed, with line breaks as the
   // Enter key sends them (CR): a pasted multi-line script runs line by line.
@@ -351,7 +334,6 @@ export function Terminal(props: TerminalProps) {
       }
       return lines.join("\n").replace(/\n+$/, "");
     },
-    wake: () => requestFrame(),
     focus,
   });
 
