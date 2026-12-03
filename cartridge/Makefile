@@ -97,7 +97,8 @@ $(BUILD)/alpine-minirootfs.tar.gz:
 alpine: $(ASSETS)/root-alpine.bin
 
 $(ASSETS)/root-alpine.bin: $(BUILD)/alpine-minirootfs.tar.gz \
-		alpine/etc/inittab alpine/etc/init.d/rcS alpine/etc/hostname
+		alpine/etc/inittab alpine/etc/init.d/rcS alpine/etc/hostname \
+		alpine/etc/profile.d/logo.sh
 	@mkdir -p $(ASSETS)
 	@rm -rf $(BUILD)/alpine-root
 	@mkdir -p $(BUILD)/alpine-root
