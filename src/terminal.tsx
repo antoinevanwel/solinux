@@ -45,6 +45,17 @@ import { glyphFor, type Atlas } from "./atlas";
 // W3C KeyboardEvent.key values -> tty byte sequences (vt102-flavored).
 // Numpad keys need no entries of their own: NumpadEnter arrives as "Enter",
 // and with NumLock off the navigation cluster arrives as ArrowUp/Home/etc.
+// Paste chords: Ctrl+Shift+V and Shift+Insert as Linux terminals have them
+// (plain Ctrl+V stays ^V for the guest), and Cmd+V on macOS.
+function isPasteChord(e: KeyEvent): boolean {
+  let v = e.key === "v" || e.key === "V";
+  return (
+    (v && e.ctrlKey && e.shiftKey && !e.altKey) ||
+    (v && e.metaKey && !e.ctrlKey) ||
+    (e.key === "Insert" && e.shiftKey && !e.ctrlKey)
+  );
+}
+
 const KEYSEQ: Record<string, string> = {
   Enter: "\r",
   Backspace: "\x7f",
@@ -274,6 +285,22 @@ export function Terminal(props: TerminalProps) {
     requestFrame();
   };
 
+  // Clipboard text goes to the host as if typed, with line breaks as the
+  // Enter key sends them (CR): a pasted multi-line script runs line by line.
+  // When the guest asked for bracketed paste (DECSET 2004) the text is
+  // wrapped so a shell or editor can tell it from typing.
+  let paste = () => {
+    if (!("clipboard" in navigator)) return;
+    navigator.clipboard
+      .readText()
+      .then((text) => {
+        if (!text) return;
+        text = text.replace(/\r\n?|\n/g, "\r");
+        input(screen.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text);
+      })
+      .catch((e) => console.log(`[terminal] paste failed: ${e}`));
+  };
+
   // Keys now bubble from the focused node to the window root, so a key this
   // terminal turns into tty bytes is consumed here - otherwise an app-global
   // shortcut on <window> would fire on the same keystroke the guest is reading.
@@ -283,6 +310,11 @@ export function Terminal(props: TerminalProps) {
       input(data);
       e.stopPropagation();
     };
+    if (isPasteChord(e)) {
+      e.stopPropagation();
+      paste();
+      return;
+    }
     let seq = KEYSEQ[e.key];
     if (seq) {
       send(seq);

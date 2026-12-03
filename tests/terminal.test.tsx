@@ -133,6 +133,34 @@ test("keys and typed text reach the host as tty bytes", async (app) => {
   expect(text).toBe("ls\r\x1b[A")
 })
 
+let inputText = (m: Mounted) =>
+  m.inputs.map((d) => (typeof d === "string" ? d : String.fromCharCode(...d))).join("")
+
+test("Ctrl+Shift+V pastes the clipboard with line breaks as Enter", async (app) => {
+  let m = await mountTerminal(app)
+  app.setClipboard({ text: "echo one\necho two\r\n" })
+  await app.key("V", { ctrl: true, shift: true })
+  await app.settle()
+  expect(inputText(m)).toBe("echo one\recho two\r")
+})
+
+test("plain Ctrl+V still sends ^V to the guest", async (app) => {
+  let m = await mountTerminal(app)
+  app.setClipboard({ text: "nope" })
+  await app.key("v", { ctrl: true })
+  await app.settle()
+  expect(inputText(m)).toBe("\x16")
+})
+
+test("a paste is bracketed once the guest enables DECSET 2004", async (app) => {
+  let m = await mountTerminal(app)
+  m.term.write(new TextEncoder().encode("\x1b[?2004h"))
+  app.setClipboard({ text: "ls" })
+  await app.key("Insert", { shift: true })
+  await app.settle()
+  expect(inputText(m)).toBe("\x1b[200~ls\x1b[201~")
+})
+
 test("the terminal draws from a single integer cell texture", async (app) => {
   await mountTerminal(app)
   let inv = JSON.stringify(app.gpu({ label: "terminal-cells" }))

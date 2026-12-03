@@ -14,6 +14,9 @@ export type Screen = {
   cursorX: number
   cursorY: number
   cursorVisible: boolean
+  // The guest asked for bracketed paste (DECSET 2004): wrap pasted text in
+  // ESC[200~ ... ESC[201~ so it can tell a paste from typing.
+  bracketedPaste: boolean
   // The rows whose cells changed since the consumer last called markClean(),
   // as [dirtyTop, dirtyBottom) - empty when dirtyTop >= dirtyBottom. Cursor
   // moves alone do not dirty a row: the renderer draws the cursor itself, so
@@ -73,6 +76,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
   let cx = 0
   let cy = 0
   let cursorVisible = true
+  let bracketedPaste = false
   let savedX = 0
   let savedY = 0
   let regionTop = 0
@@ -272,6 +276,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
         if (priv) {
           for (let p of params) {
             if (p === 25) cursorVisible = on
+            else if (p === 2004) bracketedPaste = on
             else if (p === 1049 || p === 47 || p === 1047) {
               // alternate screen approximated as clear-on-switch
               clearCells(0, n)
@@ -329,6 +334,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
           wrapped.fill(0)
           cx = 0; cy = 0
           cursorVisible = true
+          bracketedPaste = false
           break
         }
         case 0x28: case 0x29: case 0x23: state = ST_ESC + 16; break // ( ) # eat one
@@ -371,6 +377,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     screen.cursorX = cx
     screen.cursorY = cy
     screen.cursorVisible = cursorVisible
+    screen.bracketedPaste = bracketedPaste
   }
 
   let resize = (newCols: number, newRows: number) => {
@@ -504,6 +511,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     cursorX: 0,
     cursorY: 0,
     cursorVisible: true,
+    bracketedPaste: false,
     // Everything is dirty until the consumer has painted it once.
     dirtyTop: 0,
     dirtyBottom: rows,
