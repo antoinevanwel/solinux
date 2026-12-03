@@ -28,9 +28,9 @@ DISK_VERSION := 2018-09-23
 DISK_SHA256  := 808ecc1b32efdd76103172129b77b46002a616dff2270664207c291e4fde9e14
 DISK_URL     := https://bellard.org/tinyemu/diskimage-linux-riscv-$(DISK_VERSION).tar.gz
 
-ALPINE_VERSION := 3.24.1
+ALPINE_VERSION := 3.24.4
 ALPINE_BRANCH  := v3.24
-ALPINE_SHA256  := 7201513262d851f39105102cf95519410100259bd7996fca13bade517838d7b7
+ALPINE_SHA256  := 010683db6c73b3ad1c334fc8f93f64ae748ef67ae6d69e964929aeaf8517bff3
 ALPINE_URL     := https://dl-cdn.alpinelinux.org/alpine/$(ALPINE_BRANCH)/releases/riscv64/alpine-minirootfs-$(ALPINE_VERSION)-riscv64.tar.gz
 ALPINE_IMG_MB  := 16
 
