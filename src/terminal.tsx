@@ -15,34 +15,24 @@
 import { createMemo, createEffect } from "solid-js";
 import {
   onFrame,
-  createSignal,
   displayScale,
   windowSize,
   setFocus,
   untrack,
 } from "@solidrt/core";
+import type { KeyEvent } from "@solidrt/core";
 import {
   createMutableTexture,
-  createShader,
+  createShaderTexture,
   uploadTexture,
   resizeTexture,
-  setShaderSize,
+  setTargetSize,
 } from "@solidrt/core/gpu";
+import { requestFrame } from "flux:rendertree";
 
 import { createScreen, DEFAULT_BG, type Screen } from "./term";
 import { TERMINAL_FRAG } from "./shaders/terminal-frag";
 import { glyphFor, type Atlas } from "./atlas";
-
-// What the runtime sends with key events; the published @solidrt/core 0.0.36
-// KeyEvent type still declares only { key }. Delete this (and the cast below)
-// once a release ships the widened KeyEvent.
-type RtKeyEvent = {
-  key: string;
-  shiftKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  metaKey: boolean;
-};
 
 // W3C KeyboardEvent.key values -> tty byte sequences (vt102-flavored).
 // Numpad keys need no entries of their own: NumpadEnter arrives as "Enter",
@@ -83,8 +73,10 @@ export type TerminalHandle = {
   // The visible screen as text, trailing blanks trimmed (tests, debug tools).
   read(): string;
   // Request a frame when something changed outside the byte stream (silent
-  // network I/O, say). Cheap and coalesced - it only trims the worst-case
-  // up-to-one-frame latency; the runtime's idle ticks would get there anyway.
+  // network I/O, say). Cheap and coalesced. Belt-and-braces in practice: a
+  // registered onFrame is a standing frame request, so the loop below is
+  // already running every frame and would step the host anyway - this only
+  // matters if the terminal ever stops driving onFrame.
   wake(): void;
   // Give the terminal keyboard focus.
   focus(): void;
@@ -136,21 +128,34 @@ export function Terminal(props: TerminalProps) {
   let glyphBuf = new Uint8Array(n * 4);
   let fgBuf = new Uint8Array(n * 4);
   let bgBuf = new Uint8Array(n * 4);
-  let glyphTex = createMutableTexture(glyphBuf, curCols, curRows);
-  let fgTex = createMutableTexture(fgBuf, curCols, curRows);
-  let bgTex = createMutableTexture(bgBuf, curCols, curRows);
+  // The labels name these three in the dev server's GPU inventory, where
+  // "cells-fg" beats a bare id.
+  let glyphTex = createMutableTexture(glyphBuf, curCols, curRows, {
+    label: "cells-glyph",
+  });
+  let fgTex = createMutableTexture(fgBuf, curCols, curRows, {
+    label: "cells-fg",
+  });
+  let bgTex = createMutableTexture(bgBuf, curCols, curRows, {
+    label: "cells-bg",
+  });
 
   let screen: Screen = createScreen(curCols, curRows, (s) => props.onInput?.(s));
 
-  let shaderId = createShader(
+  // The three cell textures are bound as sampler inputs, which makes them live
+  // dependencies of this pass: uploading to any of them re-renders the shader
+  // on its own. Nothing else drives it - the uniforms here are fixed for the
+  // component's life (a resize goes through setTargetSize, not params).
+  let shaderId = createShaderTexture(
     TERMINAL_FRAG,
     curCols * cw,
     curRows * ch,
-    { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols, tick: 0 },
-    { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
+    { uCellW: cw, uCellH: ch, uAtlasCols: atlas.cols },
+    {
+      label: "terminal-pass",
+      textures: { atlasTex: atlas.id, glyphTex, fgTex, bgTex },
+    },
   );
-
-  let [tick, setTick] = createSignal(0);
 
   let repaint = (cursorOn: boolean) => {
     let ci =
@@ -180,10 +185,11 @@ export function Terminal(props: TerminalProps) {
       bgBuf[i * 4 + 2] = bg & 255;
       bgBuf[i * 4 + 3] = 255;
     }
+    // Each upload marks the shader's sampler input dirty, so the pass
+    // re-renders once for the batch - no repaint nudge of our own.
     uploadTexture(glyphTex, glyphBuf);
     uploadTexture(fgTex, fgBuf);
     uploadTexture(bgTex, bgBuf);
-    setTick((t) => t + 1);
   };
 
   // On a column/row-count change: resize the screen model and the GPU
@@ -204,7 +210,7 @@ export function Terminal(props: TerminalProps) {
       resizeTexture(bgTex, bgBuf, c, r);
 
       screen.resize(c, r);
-      setShaderSize(shaderId, c * cw, r * ch);
+      setTargetSize(shaderId, c * cw, r * ch);
 
       // Paint the resized content now, instead of waiting for the
       // demand-gated frame loop (which may not run while the host is idle
@@ -232,21 +238,30 @@ export function Terminal(props: TerminalProps) {
     }
   });
 
-  let handleKey = (e: RtKeyEvent) => {
+  // Keys now bubble from the focused node to the window root, so a key this
+  // terminal turns into tty bytes is consumed here - otherwise an app-global
+  // shortcut on <window> would fire on the same keystroke the guest is reading.
+  // Keys we do not translate keep bubbling.
+  let handleKey = (e: KeyEvent) => {
+    let send = (data: Uint8Array | string) => {
+      props.onInput?.(data);
+      e.stopPropagation();
+    };
+
     let seq = KEYSEQ[e.key];
     if (seq) {
-      props.onInput?.(seq);
+      send(seq);
       return;
     }
     if (e.key.length === 1) {
       // printables arrive via onTextInput; keydowns only matter for chords
       if (e.ctrlKey) {
         let c = e.key.toUpperCase().charCodeAt(0);
-        if (c >= 64 && c <= 95) props.onInput?.(new Uint8Array([c & 31]));
-        else if (e.key === " ") props.onInput?.(new Uint8Array([0]));
+        if (c >= 64 && c <= 95) send(new Uint8Array([c & 31]));
+        else if (e.key === " ") send(new Uint8Array([0]));
       } else if (e.altKey) {
         // W3C key values already reflect Shift ("A", "@"), so send verbatim.
-        props.onInput?.("\x1b" + e.key);
+        send("\x1b" + e.key);
       }
     }
   };
@@ -266,7 +281,7 @@ export function Terminal(props: TerminalProps) {
       }
       return lines.join("\n").replace(/\n+$/, "");
     },
-    wake: () => setTick((t) => t + 1),
+    wake: () => requestFrame(),
     focus,
   });
 
@@ -281,12 +296,21 @@ export function Terminal(props: TerminalProps) {
         queueMicrotask(focus);
       }}
       onPointerDown={focus}
-      onKeyDown={(e) => handleKey(e as RtKeyEvent)}
+      onKeyDown={handleKey}
       onTextInput={(e) => props.onInput?.(e.text)}
+      // Everything the OS does to "help" a text field is wrong for a tty: a
+      // shell prompt is not a sentence, so auto-capitalization and autocorrect
+      // would rewrite commands on the way in. Matters on the phone client,
+      // where the on-screen keyboard is the one applying them.
+      textInputHints={{
+        type: "text",
+        capitalize: "none",
+        autocorrect: false,
+        multiline: false,
+      }}
     >
       <texture
         src={shaderId}
-        params={{ tick: tick() }}
         width={(cols() * cw) / displayScale()}
         height={(rows() * ch) / displayScale()}
       />

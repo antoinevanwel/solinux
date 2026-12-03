@@ -12,9 +12,8 @@
 import { createSignal, measureText, onLayout, untrack } from "@solidrt/core";
 import {
   captureSnapshot,
-  readTexture,
   createTexture,
-  destroyTexture,
+  type TextureId,
 } from "@solidrt/core/gpu";
 import { file } from "flux:fs";
 
@@ -95,9 +94,11 @@ for (let i = 0; i < BRAILLE_COUNT; i++)
   CELLS.push({ ch: String.fromCodePoint(BRAILLE_FIRST + i), font: ICON_FONT });
 
 // A baked atlas already uploaded to the GPU: the texture id plus the geometry
-// the shader needs to slice it into glyph cells.
+// the shader needs to slice it into glyph cells. The id is branded (a
+// TextureId, not a bare number), so it can only be bound where a texture
+// belongs.
 export type Atlas = {
-  id: number;
+  id: TextureId;
   cellW: number;
   cellH: number;
   cols: number;
@@ -196,7 +197,9 @@ export async function saveAtlasData(d: AtlasData): Promise<void> {
 // so it lives for the whole app run rather than being freed when the builder
 // unmounts.
 export function atlasToTexture(d: AtlasData): Atlas {
-  let id = createTexture(d.data, d.atlasW, d.atlasH);
+  // The label is purely for legibility: it names the texture in the dev
+  // server's GPU inventory, where "font-atlas" beats a bare id.
+  let id = createTexture(d.data, d.atlasW, d.atlasH, { label: "font-atlas" });
   return {
     id,
     cellW: d.cellW,
@@ -418,7 +421,7 @@ export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
     Promise.all(refs.slice(0, n).map((r) => captureSnapshot(r.id)))
       .then((snaps) => {
         for (let i = 0; i < n; i++) {
-          let tex = readTexture(snaps[i].id);
+          let tex = snaps[i];
           // Keep the red channel only: it is all the bake reads, and every
           // source stays resident until the last batch lands.
           let cov = new Uint8Array(tex.width * tex.height);
@@ -428,7 +431,6 @@ export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
             width: tex.width,
             height: tex.height,
           };
-          destroyTexture(snaps[i].id);
         }
         refs = [];
         busy = false;
@@ -463,8 +465,8 @@ export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
               height={hiH}
               flexShrink={0}
             >
-              <d-rect color="#000000" />
-              <d-text
+              <rect detached color="#000000" />
+              <text detached
                 x={0}
                 y={0}
                 w={hiW}
@@ -474,7 +476,7 @@ export function AtlasBuilder(props: { onReady: (atlas: AtlasData) => void }) {
                 color="#ffffff"
               >
                 {c.ch}
-              </d-text>
+              </text>
             </view>
           ))}
         </view>

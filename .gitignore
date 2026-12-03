@@ -1,6 +1,7 @@
 node_modules/
-*.srt.js
-*.srt.bin
+*.sol.js
+*.fluxbc
+.solidrt-data/
 .srt-data/
 dist/
 cartridge/build/

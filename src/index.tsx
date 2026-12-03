@@ -9,7 +9,7 @@
 import { createMemo } from "solid-js";
 import { render, createSignal, windowSize, untrack } from "@solidrt/core";
 
-import { registerDebug } from "srt:dev";
+import { registerDebug } from "sol:dev";
 
 import { bootLinux, loadImages, type VMImages } from "./vm";
 import { Terminal, type TerminalHandle } from "./terminal";
@@ -108,7 +108,7 @@ function App() {
 
   return (
     <window alignItems="center" justifyContent="center">
-      <d-rect color="#05070a" />
+      <rect detached color="#05070a" />
       {atlas() ? (
         ready() ? (
           <LinuxTerminal atlas={atlas()!} images={images()!} />

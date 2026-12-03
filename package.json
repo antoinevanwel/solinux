@@ -3,10 +3,11 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "srt run src/index.tsx",
-    "server": "srt server",
-    "client": "srt client",
-    "android": "srt client --android"
+    "dev": "sol run",
+    "server": "sol server",
+    "client": "sol client",
+    "android": "sol android",
+    "check": "sol check"
   },
   "solidrt": {
     "fonts": {
@@ -14,17 +15,15 @@
     }
   },
   "dependencies": {
-    "@solidrt/core": "0.0.38",
-    "solid-js": "2.0.0-beta.20"
-  },
-  "overrides": {
-    "@solidjs/signals": "2.0.0-beta.20",
-    "@solidjs/universal": "2.0.0-beta.20"
+    "@solidrt/core": "0.0.90",
+    "solid-js": "2.0.1",
+    "@solidjs/signals": "2.0.1",
+    "@solidjs/universal": "2.0.1"
   },
   "devDependencies": {
-    "@solidrt/android-arm64-v8a": "^0.0.38",
-    "@solidrt/cli": "0.0.38",
-    "@solidrt/flux-types": "0.0.38",
+    "@solidrt/android-arm64-v8a": "^0.0.90",
+    "@solidrt/cli": "0.0.90",
+    "@solidrt/flux-types": "0.0.90",
     "typescript": "^7"
   }
 }

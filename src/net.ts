@@ -25,7 +25,7 @@ export function fluxNetBackend(): NetBackend {
       // pausing here is real backpressure all the way to the host kernel.
       ;(async () => {
         try {
-          for await (let chunk of conn) {
+          for await (let chunk of conn.readable) {
             h.data(chunk)
             while (paused && !closed) await new Promise<void>((r) => (gate = r))
             if (closed) return
@@ -35,25 +35,21 @@ export function fluxNetBackend(): NetBackend {
           ended(`read error: ${e}`)
         }
       })()
-      // Serialize writes: net.c can emit several guest->remote segments within
-      // one vm_step (a TLS handshake burst), and overlapping unawaited
-      // conn.write() calls race and reorder the byte stream - which corrupts
-      // TLS (plain HTTP sends its request in one write, so it never showed).
-      // closeWrite chains behind the queue so the FIN lands after the last
-      // byte, not mid-flight.
-      let writeChain: Promise<void> = Promise.resolve()
-      let enqueue = (op: () => Promise<void>) => {
-        writeChain = writeChain.then(op, op)
-      }
+      // Writes go through one stream writer, which queues them in order: net.c
+      // can emit several guest->remote segments within one vm_step (a TLS
+      // handshake burst), and reordered bytes corrupt TLS. writer.close() is
+      // the half-close and waits behind the queue, so the FIN lands after the
+      // last byte, not mid-flight.
+      let writer = conn.writable.getWriter()
       return {
-        write: (d) => enqueue(() => conn.write(d).catch((e) => ended(`write error: ${e}`))),
+        write: (d) => void writer.write(d).catch((e) => ended(`write error: ${e}`)),
         close: () => {
           closed = true
           conn.close()
           gate?.()
         },
         // Half-close: guest FIN -> FIN on the real socket, reads continue.
-        closeWrite: () => enqueue(() => conn.closeWrite().catch(() => {})),
+        closeWrite: () => void writer.close().catch(() => {}),
         pause: (on) => {
           paused = on
           if (!on) {
