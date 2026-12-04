@@ -8,6 +8,34 @@ terminal. The guest has network access, so `apk add` works.
 > exists to show what SolidRT can do, and building it is how SolidRT itself
 > gets tested and pushed forward: gaps found here become fixes upstream.
 
+## Download
+
+Prebuilt binaries from the [latest release](https://github.com/antoinevanwel/solinux/releases/latest):
+
+| Platform | Download |
+|---|---|
+| Linux x64 | [solinux-linux-x64.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-linux-x64.tar.gz) |
+| Linux arm64 | [solinux-linux-arm64.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-linux-arm64.tar.gz) |
+| macOS (Apple silicon) | [solinux-macos-arm64.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-macos-arm64.tar.gz) |
+| Windows x64 | [solinux-windows-x64.zip](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-windows-x64.zip) |
+| Android (arm64) | [solinux-android-arm64.apk](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-android-arm64.apk) |
+| Source of the third-party binaries | [solinux-sources.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-sources.tar.gz) |
+
+Each archive holds a single executable, `solinux` (`solinux.exe` on
+Windows), with its license notices next to it. The binaries are not signed:
+
+- macOS: the first launch is blocked. Run
+  `xattr -d com.apple.quarantine solinux` once, or allow it under System
+  Settings > Privacy & Security.
+- Windows: SmartScreen warns. Choose "More info", then "Run anyway".
+- Android: the APK is signed with a development key. Allow installs from
+  unknown sources to sideload it.
+
+Releases are built by [.github/workflows/release.yml](.github/workflows/release.yml)
+when a `v*` tag is pushed.
+
+## Development
+
 ```sh
 bun install
 bun run dev     # run the app

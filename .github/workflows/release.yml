@@ -1,0 +1,128 @@
+# Builds SoLinux for every platform SolidRT ships a runner for, and on a
+# version tag (v*) publishes them as a GitHub release together with the
+# license notices and the corresponding source of the GPL binaries in
+# assets/ (see "License" in the README).
+#
+# Run by hand (Actions > release > Run workflow) it builds everything and
+# keeps the files as workflow artifacts, without publishing a release.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            platform: linux-x64-gnu
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            platform: linux-arm64-gnu
+          - name: macos-arm64
+            os: macos-latest
+            platform: darwin-arm64
+          - name: windows-x64
+            os: windows-latest
+            platform: win32-x64-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        if: matrix.name == 'linux-x64'
+        run: bun run check
+
+      - name: Pack
+        run: |
+          out=stage/solinux-${{ matrix.name }}
+          mkdir -p "$out"
+          # sol pack appends .exe on Windows.
+          bun run sol pack -o "$out/solinux"
+          cp LICENSE THIRD-PARTY-NOTICES.txt "$out/"
+          cp node_modules/@solidrt/${{ matrix.platform }}/THIRD-PARTY-NOTICES.txt \
+             "$out/THIRD-PARTY-NOTICES-solidrt.txt"
+
+      - name: Archive
+        run: |
+          cd stage
+          if [ "${{ runner.os }}" = Windows ]; then
+            7z a -tzip "../solinux-${{ matrix.name }}.zip" "solinux-${{ matrix.name }}"
+          else
+            tar czf "../solinux-${{ matrix.name }}.tar.gz" "solinux-${{ matrix.name }}"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solinux-${{ matrix.name }}
+          path: solinux-${{ matrix.name }}.*
+          compression-level: 0
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Pack APK
+        run: |
+          bun run sol pack --apk -o dist/solinux.apk
+          mv dist/solinux-arm64-v8a.apk solinux-android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solinux-android-arm64
+          path: solinux-android-arm64.apk
+          compression-level: 0
+
+  # The source of the kernel, BusyBox, the rest of the Alpine image, the
+  # boot loader and TinyEMU: GPL-2.0 asks that it travel with the binaries.
+  sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: cartridge/build
+          key: cartridge-${{ hashFiles('cartridge/Makefile', 'cartridge/legal.sh') }}
+      - run: make sources
+      - run: tar czf solinux-sources.tar.gz -C dist sources
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solinux-sources
+          path: solinux-sources.tar.gz
+          compression-level: 0
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, android, sources]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "SoLinux $GITHUB_REF_NAME" \
+            --generate-notes
