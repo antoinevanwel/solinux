@@ -6,15 +6,15 @@
 import { test, expect } from "@solidrt/test"
 import { createTexture, type TextureId } from "@solidrt/core/gpu"
 
-import { Terminal, type TerminalHandle } from "../src/terminal"
+import { Terminal, type TerminalHandle } from "../src/terminal/terminal"
 import {
   atlasToTexture,
   loadAtlasData,
   saveAtlasData,
-  ATLAS_GLYPH_COUNT,
   type Atlas,
-} from "../src/atlas"
-import { DEFAULT_BG, DEFAULT_FG } from "../src/term"
+} from "../src/atlas/cache"
+import { GLYPH_COUNT } from "../src/atlas/glyphs"
+import { DEFAULT_BG, DEFAULT_FG } from "../src/terminal/theme"
 
 // 4x4 cells, 32 per atlas row (glyphFor's ASCII block is `cp - 0x20`). Only
 // "A" (cell 33) has ink: a solid block, so a cell showing it reads as pure
@@ -198,7 +198,7 @@ test("the atlas cache round-trips one byte per pixel", async (app) => {
   let h = 16
   let data = new Uint8Array(w * h)
   for (let i = 0; i < data.length; i++) data[i] = i & 255
-  await saveAtlasData({ data, atlasW: w, atlasH: h, cellW: 2, cellH: 8, cols: 32, count: ATLAS_GLYPH_COUNT })
+  await saveAtlasData({ data, atlasW: w, atlasH: h, cellW: 2, cellH: 8, cols: 32, count: GLYPH_COUNT })
   let back = await loadAtlasData()
   expect(back?.data.length).toBe(w * h)
   expect(back?.data[300]).toBe(300 & 255)

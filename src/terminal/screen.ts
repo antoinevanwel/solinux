@@ -4,6 +4,8 @@
 // actually emit: C0 controls, CSI cursor movement/erase/scroll/SGR, scroll
 // regions, alternate screen (as clear), DSR replies, UTF-8 decoding.
 
+import { DEFAULT_BG, DEFAULT_FG, PALETTE } from "./theme"
+
 export type Screen = {
   cols: number
   rows: number
@@ -37,15 +39,6 @@ export type Screen = {
   // instead of wiping the screen from the top.
   resize(cols: number, rows: number): void
 }
-
-export const DEFAULT_FG = 0xd8dee9
-export const DEFAULT_BG = 0x0b0e14
-
-// Standard 16-color ANSI palette (0-7 normal, 8-15 bright).
-const PALETTE = [
-  0x1c1f26, 0xe06c75, 0x98c379, 0xd19a66, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
-  0x5c6370, 0xff7a85, 0xa9d489, 0xe5c07b, 0x74bfff, 0xd48aed, 0x66ccd9, 0xffffff,
-]
 
 // xterm 256-color: 16 palette + 6x6x6 cube + 24 grays.
 function color256(n: number): number {

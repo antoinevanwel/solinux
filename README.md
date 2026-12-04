@@ -14,10 +14,10 @@ bun run test    # tests
 ## Layout
 
 - [src/index.tsx](src/index.tsx): boots the VM and connects it to the terminal
-- [src/vm.ts](src/vm.ts): wasm VM binding
-- [src/terminal.tsx](src/terminal.tsx), [src/term.ts](src/term.ts): GPU terminal and VT100 screen model
-- [src/atlas.tsx](src/atlas.tsx), [src/boxdraw.ts](src/boxdraw.ts): font atlas
-- [src/net.ts](src/net.ts), [src/nethost.ts](src/nethost.ts): guest networking
+- [src/terminal/](src/terminal/): GPU terminal (`terminal.tsx`), VT100 screen model (`screen.ts`), key mapping, shader, colors
+- [src/atlas/](src/atlas/): font atlas - glyph set, bake, disk cache, drawn box glyphs
+- [src/vm/](src/vm/): wasm VM binding and guest networking
+- [tests/](tests/): `bun run test`; [tests/manual/](tests/manual/) holds checks run by hand in the guest
 - [cartridge/](cartridge/): builds the wasm module and the boot images
 
 ## Port forwarding

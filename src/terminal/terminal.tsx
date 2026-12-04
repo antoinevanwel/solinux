@@ -1,7 +1,7 @@
 // A GPU terminal display: a character-cell grid sized to the window, painted
-// with one shader pass over a font atlas. It owns the screen model (term.ts),
-// the keyboard mapping and the repaint loop, and knows nothing about what
-// produces the byte stream - a VM, a pty, a socket, a test fixture all look
+// with one shader pass over a font atlas. It owns the screen model
+// (screen.ts), the keyboard (mapped in keys.ts) and the repaint loop, and
+// knows nothing about what produces the byte stream - a VM, a pty, a socket, a test fixture all look
 // the same from here.
 //
 // The host wires three things:
@@ -35,48 +35,12 @@ import {
   setTargetSize,
 } from "@solidrt/core/gpu";
 
-import { createScreen, DEFAULT_BG, type Screen } from "./term";
-import { TERMINAL_FRAG } from "./shaders/terminal-frag";
-import { glyphFor, type Atlas } from "./atlas";
-
-// W3C KeyboardEvent.key values -> tty byte sequences, as xterm sends them
-// (the guest runs with TERM=xterm-256color).
-// Numpad keys need no entries of their own: NumpadEnter arrives as "Enter",
-// and with NumLock off the navigation cluster arrives as ArrowUp/Home/etc.
-// Paste chords: Ctrl+Shift+V and Shift+Insert as Linux terminals have them
-// (plain Ctrl+V stays ^V for the guest), and Cmd+V on macOS.
-function isPasteChord(e: KeyEvent): boolean {
-  let v = e.key === "v" || e.key === "V";
-  return (
-    (v && e.ctrlKey && e.shiftKey && !e.altKey) ||
-    (v && e.metaKey && !e.ctrlKey) ||
-    (e.key === "Insert" && e.shiftKey && !e.ctrlKey)
-  );
-}
-
-const KEYSEQ: Record<string, string> = {
-  Enter: "\r",
-  Backspace: "\x7f",
-  Tab: "\t",
-  Escape: "\x1b",
-  Insert: "\x1b[2~",
-  Delete: "\x1b[3~",
-  PageUp: "\x1b[5~",
-  PageDown: "\x1b[6~",
-};
-
-// The cursor keys' final bytes. They go out as CSI (ESC [ A) normally and as
-// SS3 (ESC O A) once the guest enables application cursor keys (DECCKM) -
-// which curses programs do whenever terminfo says the terminal is an xterm,
-// and then they recognize only the SS3 form.
-const CURSOR_KEYS: Record<string, string> = {
-  ArrowUp: "A",
-  ArrowDown: "B",
-  ArrowRight: "C",
-  ArrowLeft: "D",
-  Home: "H",
-  End: "F",
-};
+import { createScreen, type Screen } from "./screen";
+import { TERMINAL_FRAG } from "./shader";
+import { isPasteChord, keyBytes } from "./keys";
+import { CURSOR, DEFAULT_BG } from "./theme";
+import { glyphFor } from "../atlas/glyphs";
+import type { Atlas } from "../atlas/cache";
 
 // Grid floors and window padding, in device pixels. The grid fills the
 // window with as many whole cells as fit; there is no ceiling, so a tall or
@@ -86,9 +50,6 @@ const CURSOR_KEYS: Record<string, string> = {
 const MIN_COLS = 20;
 const MIN_ROWS = 10;
 const PADDING = 24;
-
-// Cursor block color when the cell under it has the default background.
-const CURSOR = 0xd8dee9;
 
 // Cursor blink, in ms of wall time: on for the first BLINK_ON of every
 // BLINK_PERIOD. Time-based, so the rate does not follow the refresh rate.
@@ -297,36 +258,15 @@ export function Terminal(props: TerminalProps) {
   // shortcut on <window> would fire on the same keystroke the guest is reading.
   // Keys we do not translate keep bubbling.
   let handleKey = (e: KeyEvent) => {
-    let send = (data: Uint8Array | string) => {
-      input(data);
-      e.stopPropagation();
-    };
     if (isPasteChord(e)) {
       e.stopPropagation();
       paste();
       return;
     }
-    let final = CURSOR_KEYS[e.key];
-    if (final) {
-      send((screen.appCursorKeys ? "\x1bO" : "\x1b[") + final);
-      return;
-    }
-    let seq = KEYSEQ[e.key];
-    if (seq) {
-      send(seq);
-      return;
-    }
-    if (e.key.length === 1) {
-      // printables arrive via onTextInput; keydowns only matter for chords
-      if (e.ctrlKey) {
-        let c = e.key.toUpperCase().charCodeAt(0);
-        if (c >= 64 && c <= 95) send(new Uint8Array([c & 31]));
-        else if (e.key === " ") send(new Uint8Array([0]));
-      } else if (e.altKey) {
-        // W3C key values already reflect Shift ("A", "@"), so send verbatim.
-        send("\x1b" + e.key);
-      }
-    }
+    let bytes = keyBytes(e, screen.appCursorKeys);
+    if (bytes === undefined) return;
+    input(bytes);
+    e.stopPropagation();
   };
 
   let node: { id: number } | undefined;

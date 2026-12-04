@@ -7,7 +7,8 @@
 //   PROBE='wget -qO- http://example.com' bun harness.ts 120
 // Exits 0 once the shell answers `uname -a`, 1 on timeout.
 
-import { createNetHost, type NetBackend, type NetVM } from "../src/nethost"
+import { createNetHost, type NetBackend, type NetVM } from "../src/vm/nethost"
+import { bootMachine, consoleInput, stubMissing, wasiImports } from "../src/vm/wasm-host"
 
 const budgetSeconds = Number(process.argv[2] ?? 60)
 
@@ -16,47 +17,15 @@ const wasmBytes = await Bun.file(new URL("../assets/vm.wasm", import.meta.url)).
 let inst: WebAssembly.Instance
 const mem = () => new Uint8Array((inst.exports.memory as WebAssembly.Memory).buffer)
 const dec = new TextDecoder()
-const enc = new TextEncoder()
 
 let out = ""
-const env = {
+const env: Record<string, (...args: any[]) => any> = {
   host_console_write: (ptr: number, len: number) => {
     const s = dec.decode(mem().slice(ptr, ptr + len))
     out += s
     process.stdout.write(s)
   },
   emscripten_notify_memory_growth: () => {},
-}
-
-const NS = 1_000_000n
-const wasi = {
-  proc_exit: (code: number) => {
-    throw new Error(`proc_exit(${code})`)
-  },
-  clock_time_get: (_id: number, _prec: bigint, ptr: number) => {
-    const buf = new Uint8Array(8)
-    new DataView(buf.buffer).setBigUint64(0, BigInt(Date.now()) * NS, true)
-    mem().set(buf, ptr)
-    return 0
-  },
-  fd_close: () => 0,
-  fd_seek: () => 70, // ESPIPE
-  // stray printf/vm_error output -> stderr
-  fd_write: (_fd: number, iovs: number, count: number, nwritten: number) => {
-    let total = 0
-    const m = mem()
-    const dv = new DataView(m.buffer)
-    for (let i = 0; i < count; i++) {
-      const ptr = dv.getUint32(iovs + i * 8, true)
-      const len = dv.getUint32(iovs + i * 8 + 4, true)
-      if (len > 0) process.stderr.write(dec.decode(m.slice(ptr, ptr + len)))
-      total += len
-    }
-    const outb = new Uint8Array(4)
-    new DataView(outb.buffer).setUint32(0, total, true)
-    mem().set(outb, nwritten)
-    return 0
-  },
 }
 
 // Bun sockets behind the shuttle's backend interface (the app uses flux:net).
@@ -100,43 +69,29 @@ const netVm: NetVM = {
   read: (ptr, len) => mem().slice(ptr, ptr + len),
 }
 Object.assign(env, createNetHost(() => netVm, bunBackend, { log: (m) => console.error(m) }).imports)
+// stray printf/vm_error output -> stderr
+const wasi = wasiImports(() => netVm, (text) => process.stderr.write(text))
 
 const module = await WebAssembly.compile(wasmBytes)
+stubMissing(WebAssembly.Module.imports(module), env, wasi)
 inst = await WebAssembly.instantiate(module, { env, wasi_snapshot_preview1: wasi })
 const x = inst.exports as Record<string, Function>
 x._initialize()
 
-const stage = async (name: string) => {
-  const bytes = new Uint8Array(await Bun.file(new URL(`../assets/${name}`, import.meta.url)).arrayBuffer())
-  const ptr = x.vm_alloc(bytes.length) as number
-  mem().set(bytes, ptr)
-  return { ptr, len: bytes.length }
-}
+const image = async (name: string) =>
+  new Uint8Array(await Bun.file(new URL(`../assets/${name}`, import.meta.url)).arrayBuffer())
 
-const bios = await stage("bbl64.bin")
-const kernel = await stage("kernel-riscv64.bin")
-const drive = await stage(process.env.DRIVE ?? "root-alpine.bin")
-x.vm_set_file(0, bios.ptr, bios.len)
-x.vm_set_file(1, kernel.ptr, kernel.len)
-x.vm_set_drive(drive.ptr, drive.len)
+bootMachine(
+  netVm,
+  {
+    bios: await image("bbl64.bin"),
+    kernel: await image("kernel-riscv64.bin"),
+    root: await image(process.env.DRIVE ?? "root-alpine.bin"),
+  },
+  128,
+)
 
-const cmdline = enc.encode("console=hvc0 root=/dev/vda rw")
-const cptr = x.vm_alloc(cmdline.length) as number
-mem().set(cmdline, cptr)
-const rc = x.vm_boot(128, cptr, cmdline.length) as number
-x.vm_free(cptr)
-if (rc !== 0) {
-  console.error(`vm_boot failed: ${rc}`)
-  process.exit(1)
-}
-
-const type = (s: string) => {
-  const b = enc.encode(s)
-  const p = x.vm_alloc(b.length) as number
-  mem().set(b, p)
-  x.vm_console_input(p, b.length)
-  x.vm_free(p)
-}
+const type = (s: string) => consoleInput(netVm, s)
 
 const deadline = Date.now() + budgetSeconds * 1000
 let probed = false

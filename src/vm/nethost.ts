@@ -5,7 +5,7 @@
 //
 // The socket side is a narrow injected backend, which is the only
 // runtime-specific piece: the app supplies a flux:net implementation
-// (src/net.ts), the boot-check harness a Bun one (cartridge/harness.ts).
+// (net-flux.ts), the boot-check harness a Bun one (cartridge/harness.ts).
 //
 // Re-entrancy rule (see net.c's header): the wasm exports (vm_net_*) must
 // never be called while a vm_* call is still on the stack. Every path into
@@ -56,15 +56,18 @@ export type NetVM = {
   read(ptr: number, len: number): Uint8Array // must copy, not alias
 }
 
+// Port forward: listen on host:hostPort (default 127.0.0.1) and deliver each
+// connection to guestPort in the guest.
+export type ForwardRule = { hostPort: number; guestPort: number; host?: string }
+
 export type NetHostOptions = {
   // Real resolver that answers the guest's 10.0.2.3 DNS traffic.
   resolver?: string
   log?: (msg: string) => void
   // Called after data is pushed into the guest from an async socket callback.
-  // The app drives the VM from a demand-gated frame loop that idles when the
-  // screen is static; TLS/other silent traffic produces no console output, so
-  // without a nudge the guest would not be stepped to process what just
-  // arrived. wake() re-arms the loop.
+  // TLS and other silent traffic produce no console output, and an idle
+  // guest may be asleep for a while; wake() asks the host to step the machine
+  // soon so it processes what just arrived.
   wake?: () => void
 }
 
@@ -298,7 +301,7 @@ export function createNetHost(getVm: () => NetVM, backend: NetBackend, opts?: Ne
   // SYN). From then on the flow is driven exactly like an outbound one.
   // Call only once the VM is booted; accepts before the guest NIC is up are
   // refused (closed at once).
-  let forward = async (rule: { hostPort: number; guestPort: number; host?: string }) => {
+  let forward = async (rule: ForwardRule) => {
     if (!backend.tcpListen) throw new Error("backend cannot listen")
     let bind = rule.host ?? "127.0.0.1"
     return backend.tcpListen(bind, rule.hostPort, (accept) => {

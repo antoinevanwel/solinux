@@ -1,4 +1,4 @@
-// flux:net backend for the NAT shuttle (src/nethost.ts): the app-side socket
+// flux:net backend for the NAT shuttle (nethost.ts): the app-side socket
 // implementation. The harness's Bun equivalent lives in cartridge/harness.ts;
 // everything protocol-shaped is inside the wasm (cartridge/net.c).
 

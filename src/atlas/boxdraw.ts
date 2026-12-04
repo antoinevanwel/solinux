@@ -4,7 +4,7 @@
 // Two reasons not to take these from the typeface, even though the built-in
 // mono has them all. They have to tile: a run of U+2500 must read as one
 // unbroken rule and a column of U+2502 must join across rows, so the strokes
-// have to land exactly on the cell edges - while the bake in atlas.tsx
+// have to land exactly on the cell edges - while the bake in bake.tsx
 // deliberately shifts each glyph to the phase that sharpens it, which is right
 // for letters and fatal for line art. And the weights become ours to pick: a
 // 1px stem in a 7px cell is a decision, not something to recover from an

@@ -3,7 +3,8 @@
 // change outside the reported range would never reach the screen.
 
 import { test, expect } from "flux:test"
-import { createScreen, DEFAULT_BG, DEFAULT_FG } from "../src/term"
+import { createScreen } from "../src/terminal/screen"
+import { DEFAULT_BG, DEFAULT_FG } from "../src/terminal/theme"
 
 let enc = new TextEncoder()
 
