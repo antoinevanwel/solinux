@@ -3,8 +3,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "sol run",
-    "server": "sol server",
+    "dev": "sol run --lan",
+    "server": "sol server --lan",
     "client": "sol client",
     "android": "sol android",
     "check": "sol check",
