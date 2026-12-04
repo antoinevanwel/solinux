@@ -23,9 +23,16 @@
 // transfer function to within 1/255 over this range, for two pows instead of
 // a branchy decode), and 1.0 reproduces the old encoded-space blend if the
 // text ever reads too heavy.
+//
+// Integers must be highp. GLSL ES defaults int and uint to mediump in a
+// fragment shader, and mobile GPUs honor that: 16 bits, which loses the
+// slot table's upper halves and the colors' red byte. Adreno saturates
+// 0x0b0f17 to 0x00ffff (a cyan screen) and, knowing `x >> 16` of a 16-bit
+// value is 0, optimizes the glyph lookup away entirely.
 import { TABLE_W, SRC_MONO, SRC_ICONS, SRC_BOX } from "../atlas/glyph-cache";
 
 export const TERMINAL_FRAG = `
+precision highp int;
 precision highp usampler2D;
 
 const float TEXT_GAMMA = 2.2;
