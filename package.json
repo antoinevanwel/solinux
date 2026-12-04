@@ -8,9 +8,11 @@
     "client": "sol client",
     "android": "sol android",
     "check": "sol check",
-    "test": "sol test"
+    "test": "sol test",
+    "pack": "sol pack"
   },
   "solidrt": {
+    "appId": "com.solidrt.solinux",
     "fonts": {
       "icons": "./assets/fonts/CaskaydiaMonoNerdFontMono-Regular.ttf"
     }

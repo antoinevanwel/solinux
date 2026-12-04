@@ -1,4 +1,4 @@
-# linux
+# SoLinux
 
 Linux in a SolidRT window: [TinyEMU](https://bellard.org/tinyemu/), compiled to
 WebAssembly, boots Alpine Linux (riscv64). The console renders as a GPU
@@ -66,18 +66,48 @@ curl -X POST "http://127.0.0.1:$PORT/__control__/debug?name=type" -d '{"text":"u
 curl -X POST "http://127.0.0.1:$PORT/__control__/debug?name=read"
 ```
 
-## Rebuilding the cartridge
+## Building
 
-The files in `assets/` are committed build outputs. To rebuild them you need
-`emcc`, `fakeroot` and `mke2fs`:
+`make pack` (or `bun run pack`) builds `dist/solinux`, a single-file
+executable that holds the app and everything in `assets/`, with the license
+files it must ship with next to it. The VM and boot images in `assets/` are
+committed, so packing needs only bun.
+
+`make` builds a full release in `dist/`: it rebuilds those images from
+[cartridge/](cartridge/), regenerates the notices, packs, and collects the
+sources. That needs `emcc`, `fakeroot` and `mke2fs`. `make help` lists every
+target:
 
 ```sh
-cd cartridge
-make           # everything
+make           # everything: a full release in dist/
+make pack      # the executable, from assets/ as they are
+make cartridge # only the cartridge
 make alpine    # only the disk image (no emcc needed)
-bun harness.ts # check that it boots, without the app
+make notices   # THIRD-PARTY-NOTICES.txt
+make sources   # dist/sources
+make check     # typecheck
+make test      # tests
+make clean     # remove dist/ and the built assets
+make distclean # also drop the cartridge's downloads
 ```
 
+To check that the VM boots without the app, run `bun harness.ts` in
+`cartridge/`.
+
 [cartridge/alpine/](cartridge/alpine/) is added on top of the Alpine root
-filesystem, including the startup logo in
-[etc/profile.d/logo.sh](cartridge/alpine/etc/profile.d/logo.sh).
+filesystem. It holds the startup logo in
+[etc/profile.d/logo.sh](cartridge/alpine/etc/profile.d/logo.sh), and
+[etc/profile.d/term.sh](cartridge/alpine/etc/profile.d/term.sh), which sets
+`TERM=xterm-256color` so programs use colors.
+
+The bootloader (`bbl64.bin`) and the Linux 4.15 kernel
+(`kernel-riscv64.bin`) come from Bellard's 2018 TinyEMU disk images.
+
+## License
+
+SoLinux is under the [MIT license](LICENSE). The binaries in `assets/` are
+third-party software under their own licenses, listed in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The kernel, BusyBox and
+other parts of the Alpine image are GPL-2.0, so wherever you publish the
+executable or these assets, publish `dist/sources` (from `make sources`) in
+the same place, for example as a file on the same release.

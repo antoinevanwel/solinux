@@ -53,7 +53,7 @@ EMFLAGS := -O2 \
 	-sALLOW_MEMORY_GROWTH=1 \
 	-I $(TEMU_SRC)
 
-.PHONY: all clean distclean images alpine
+.PHONY: all clean distclean images alpine sources notices
 
 all: $(ASSETS)/vm.wasm images alpine
 
@@ -117,6 +117,22 @@ $(ASSETS)/vm.wasm: vm.c net.c net.h $(TEMU_SRC)/riscv_cpu.c
 		$(TEMU_SRC)/riscv_cpu.c \
 		-o $(ASSETS)/vm.wasm
 	@echo "built $(ASSETS)/vm.wasm"
+
+# License texts and the corresponding source of every third-party binary in
+# assets/ (see legal.sh). The notices are committed; the sources are
+# published next to each release.
+LEGAL_ENV := TEMU_VERSION=$(TEMU_VERSION) DISK_VERSION=$(DISK_VERSION) \
+	ALPINE_VERSION=$(ALPINE_VERSION) ALPINE_BRANCH=$(ALPINE_BRANCH) EMCC=$(EMCC)
+LEGAL_DEPS := legal.sh $(TEMU_SRC)/riscv_cpu.c $(DISK_DIR)/bbl64.bin \
+	$(BUILD)/alpine-minirootfs.tar.gz
+
+sources: $(LEGAL_DEPS)
+	$(LEGAL_ENV) ./legal.sh sources ../dist/sources
+
+notices: ../THIRD-PARTY-NOTICES.txt
+
+../THIRD-PARTY-NOTICES.txt: $(LEGAL_DEPS) ../assets/fonts/LICENSE
+	$(LEGAL_ENV) ./legal.sh notices $@
 
 clean:
 	rm -f $(ASSETS)/vm.wasm $(ASSETS)/bbl64.bin $(ASSETS)/kernel-riscv64.bin \
