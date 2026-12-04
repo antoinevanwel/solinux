@@ -4,6 +4,8 @@ Linux in a SolidRT window: [TinyEMU](https://bellard.org/tinyemu/), compiled to
 WebAssembly, boots Alpine Linux (riscv64). The console renders as a GPU
 terminal. The guest has network access, so `apk add` works.
 
+<img src="docs/screenshot.png" alt="SoLinux at the shell prompt on a phone: the colored SoLinux logo, the kernel and Alpine versions, and alpine:~#" width="270">
+
 > This is a demo application for [SolidRT](https://solidrt.com). It
 > exists to show what SolidRT can do, and building it is how SolidRT itself
 > gets tested and pushed forward: gaps found here become fixes upstream.

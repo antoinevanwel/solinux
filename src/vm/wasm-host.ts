@@ -21,9 +21,12 @@ export function wasiImports(getVm: () => NetVM, log: (text: string) => void): Re
   let dec = new TextDecoder()
   return {
     // Guest RTC (CLOCK_MONOTONIC / CLOCK_REALTIME both fine as wall time).
+    // Floored: under SolidRT's test and render clocks Date.now() moves with
+    // the frames and has a fraction, which BigInt() rejects.
     clock_time_get: (_id: number, _precision: bigint, timePtr: number) => {
       let buf = new Uint8Array(8)
-      new DataView(buf.buffer).setBigUint64(0, BigInt(Date.now()) * 1000000n, true)
+      let ms = BigInt(Math.floor(Date.now()))
+      new DataView(buf.buffer).setBigUint64(0, ms * 1000000n, true)
       getVm().write(timePtr, buf)
       return 0
     },
