@@ -1,46 +1,50 @@
-// The GPU terminal mounted headless with a tiny hand-made atlas: what the
+// The GPU terminal mounted headless with its real glyph cache: what the
 // shader draws for written cells and the cursor, that row-band uploads land
-// where they belong, that an idle terminal stops asking for frames, and that
-// keys reach the host. Plus the font atlas's GPU format and disk cache.
+// where they belong, that font glyphs arrive lazily with fallback, that an
+// idle terminal stops asking for frames, that keys reach the host, and that
+// a zoom rebuilds the grid.
+//
+// Ink checks use the full block U+2588: it is drawn by the cache itself
+// (no font, no wait) and covers the whole cell, so a cell showing it reads as
+// pure foreground and every other cell as pure background.
 
 import { test, expect } from "@solidrt/test"
-import { createTexture, type TextureId } from "@solidrt/core/gpu"
 
 import { Terminal, type TerminalHandle } from "../src/terminal/terminal"
-import {
-  atlasToTexture,
-  loadAtlasData,
-  saveAtlasData,
-  type Atlas,
-} from "../src/atlas/cache"
-import { GLYPH_COUNT } from "../src/atlas/glyphs"
 import { DEFAULT_BG, DEFAULT_FG } from "../src/terminal/theme"
 
-// 4x4 cells, 32 per atlas row (glyphFor's ASCII block is `cp - 0x20`). Only
-// "A" (cell 33) has ink: a solid block, so a cell showing it reads as pure
-// foreground and every other cell as pure background.
-const CELL = 4
-const ATLAS_COLS = 32
-const A_CELL = "A".charCodeAt(0) - 0x20
+type App = Parameters<Parameters<typeof test>[1]>[0]
 
-function fakeAtlas(): Atlas {
-  let w = ATLAS_COLS * CELL
-  let h = 2 * CELL
-  let data = new Uint8Array(w * h)
-  let ox = (A_CELL % ATLAS_COLS) * CELL
-  let oy = Math.floor(A_CELL / ATLAS_COLS) * CELL
-  for (let y = 0; y < CELL; y++)
-    for (let x = 0; x < CELL; x++) data[(oy + y) * w + ox + x] = 255
-  let id = createTexture(data, w, h, { format: "r8", label: "test-atlas" }) as TextureId
-  return { id, cellW: CELL, cellH: CELL, cols: ATLAS_COLS, count: 2 * ATLAS_COLS }
-}
+const BLOCK = "\u2588"
 
 let rgb = (c: number) => [(c >> 16) & 255, (c >> 8) & 255, c & 255]
 
 // The center pixel of cell (cx, cy), as [r, g, b].
-function cellColor(app: Parameters<Parameters<typeof test>[1]>[0], cx: number, cy: number) {
-  let [r, g, b] = app.find({ kind: "texture" }).pixel(cx * CELL + 2, cy * CELL + 2)
+function cellColor(app: App, term: TerminalHandle, cx: number, cy: number) {
+  let { width, height } = term.cell()
+  let [r, g, b] = app
+    .find({ kind: "texture" })
+    .pixel(cx * width + (width >> 1), cy * height + (height >> 1))
   return [r, g, b]
+}
+
+// Every pixel of cell (cx, cy), as one [r, g, b] list per pixel.
+function cellPixels(app: App, term: TerminalHandle, cx: number, cy: number) {
+  let { width, height } = term.cell()
+  let tex = app.find({ kind: "texture" })
+  let out: number[][] = []
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      let [r, g, b] = tex.pixel(cx * width + x, cy * height + y)
+      out.push([r, g, b])
+    }
+  return out
+}
+
+// How many pixels of the cell are not the default background: its ink.
+function inkOf(app: App, term: TerminalHandle, cx: number, cy: number) {
+  let bg = rgb(DEFAULT_BG)
+  return cellPixels(app, term, cx, cy).filter((p) => p.some((v, i) => Math.abs(v - bg[i]) > 8)).length
 }
 
 function expectColor(got: number[], want: number) {
@@ -48,15 +52,15 @@ function expectColor(got: number[], want: number) {
   for (let i = 0; i < 3; i++) expect(Math.abs(got[i] - w[i])).toBeLessThanOrEqual(2)
 }
 
-type Mounted = { term: TerminalHandle; inputs: (Uint8Array | string)[] }
+type Mounted = { term: TerminalHandle; inputs: (Uint8Array | string)[]; sizes: [number, number][] }
 
-async function mountTerminal(app: Parameters<Parameters<typeof test>[1]>[0]): Promise<Mounted> {
-  let m = { inputs: [] } as unknown as Mounted
+async function mountTerminal(app: App): Promise<Mounted> {
+  let m = { inputs: [], sizes: [] } as unknown as Mounted
   await app.mount(() => (
     <Terminal
-      atlas={fakeAtlas()}
       onReady={(t) => (m.term = t)}
       onInput={(d) => m.inputs.push(d)}
+      onResize={(c, r) => m.sizes.push([c, r])}
     />
   ))
   await app.frame()
@@ -67,30 +71,30 @@ let enc = new TextEncoder()
 
 test("written cells draw their glyph in the foreground on the background", async (app) => {
   let { term } = await mountTerminal(app)
-  term.write(enc.encode("A"))
+  term.write(enc.encode(BLOCK))
   await app.frame()
-  expectColor(cellColor(app, 0, 0), DEFAULT_FG)
-  expectColor(cellColor(app, 3, 0), DEFAULT_BG)
+  expectColor(cellColor(app, term, 0, 0), DEFAULT_FG)
+  expectColor(cellColor(app, term, 3, 0), DEFAULT_BG)
 })
 
 test("SGR colors reach the shader through the integer cell texture", async (app) => {
   let { term } = await mountTerminal(app)
-  term.write(enc.encode("\x1b[38;2;255;0;0m\x1b[48;2;0;0;255mA \x1b[0m"))
+  term.write(enc.encode("\x1b[38;2;255;0;0m\x1b[48;2;0;0;255m" + BLOCK + " \x1b[0m"))
   await app.frame()
-  expectColor(cellColor(app, 0, 0), 0xff0000) // glyph ink: foreground
-  expectColor(cellColor(app, 1, 0), 0x0000ff) // blank: background
+  expectColor(cellColor(app, term, 0, 0), 0xff0000) // glyph ink: foreground
+  expectColor(cellColor(app, term, 1, 0), 0x0000ff) // blank: background
 })
 
 test("a later write to another row uploads that band without disturbing the rest", async (app) => {
   let { term } = await mountTerminal(app)
-  term.write(enc.encode("A"))
+  term.write(enc.encode(BLOCK))
   await app.frame()
-  term.write(enc.encode("\x1b[3;5HA"))
+  term.write(enc.encode("\x1b[3;5H" + BLOCK))
   await app.frame()
-  expectColor(cellColor(app, 0, 0), DEFAULT_FG)
-  expectColor(cellColor(app, 4, 2), DEFAULT_FG)
-  expectColor(cellColor(app, 4, 1), DEFAULT_BG)
-  expect(term.read()).toBe("A\n\n    A")
+  expectColor(cellColor(app, term, 0, 0), DEFAULT_FG)
+  expectColor(cellColor(app, term, 4, 2), DEFAULT_FG)
+  expectColor(cellColor(app, term, 4, 1), DEFAULT_BG)
+  expect(term.read()).toBe(`${BLOCK}\n\n    ${BLOCK}`)
 })
 
 test("the cursor is drawn by the shader and blinks on frame time", async (app) => {
@@ -98,30 +102,30 @@ test("the cursor is drawn by the shader and blinks on frame time", async (app) =
   term.write(enc.encode("\x1b[2;3H"))
   await app.frame()
   // Blink on: the block shows on the cursor cell only.
-  expectColor(cellColor(app, 2, 1), DEFAULT_FG)
-  expectColor(cellColor(app, 3, 1), DEFAULT_BG)
+  expectColor(cellColor(app, term, 2, 1), DEFAULT_FG)
+  expectColor(cellColor(app, term, 3, 1), DEFAULT_BG)
   // Past the on phase (750 of every 1250 ms): gone.
   await app.advance(800)
-  expectColor(cellColor(app, 2, 1), DEFAULT_BG)
+  expectColor(cellColor(app, term, 2, 1), DEFAULT_BG)
   // And back for the next period.
   await app.advance(500)
-  expectColor(cellColor(app, 2, 1), DEFAULT_FG)
+  expectColor(cellColor(app, term, 2, 1), DEFAULT_FG)
 })
 
 test("a hidden cursor is not drawn", async (app) => {
   let { term } = await mountTerminal(app)
   term.write(enc.encode("\x1b[?25l"))
   await app.frame()
-  expectColor(cellColor(app, 0, 0), DEFAULT_BG)
+  expectColor(cellColor(app, term, 0, 0), DEFAULT_BG)
 })
 
 test("an idle terminal comes to rest instead of drawing every frame", async (app) => {
   let { term } = await mountTerminal(app)
-  term.write(enc.encode("A"))
+  term.write(enc.encode(BLOCK))
   // Fails after 5 s of app time if anything still demands frames - which a
   // standing onFrame does. Pending blink timers are not waited for.
   await app.settle()
-  expectColor(cellColor(app, 0, 0), DEFAULT_FG)
+  expectColor(cellColor(app, term, 0, 0), DEFAULT_FG)
 })
 
 test("keys and typed text reach the host as tty bytes", async (app) => {
@@ -180,29 +184,49 @@ test("the terminal draws from a single integer cell texture", async (app) => {
   expect(inv).toContain("rgba32ui")
 })
 
-test("the font atlas is a single-channel texture", async (app) => {
-  await app.mount(() => {
-    let w = 64
-    let h = 8
-    atlasToTexture({ data: new Uint8Array(w * h), atlasW: w, atlasH: h, cellW: 2, cellH: 8, cols: 32, count: 64 })
-    return <view />
-  })
-  let inv = JSON.stringify(app.gpu({ label: "font-atlas" }))
-  expect(inv).toContain('"r8"')
+test("font glyphs arrive lazily and land with ink", async (app) => {
+  let { term } = await mountTerminal(app)
+  term.write(enc.encode("\x1b[?25lM"))
+  await app.settle()
+  expect(inkOf(app, term, 0, 0)).toBeGreaterThan(0)
+  expect(inkOf(app, term, 1, 0)).toBe(0)
 })
 
-test("the atlas cache round-trips one byte per pixel", async (app) => {
-  await app.mount(() => <view />)
-  expect(await loadAtlasData()).toBe(undefined)
-  let w = 64
-  let h = 16
-  let data = new Uint8Array(w * h)
-  for (let i = 0; i < data.length; i++) data[i] = i & 255
-  await saveAtlasData({ data, atlasW: w, atlasH: h, cellW: 2, cellH: 8, cols: 32, count: GLYPH_COUNT })
-  let back = await loadAtlasData()
-  expect(back?.data.length).toBe(w * h)
-  expect(back?.data[300]).toBe(300 & 255)
-  expect([back?.atlasW, back?.atlasH, back?.cellW, back?.cellH]).toEqual([w, h, 2, 8])
+test("a character mono lacks comes from the icon font", async (app) => {
+  let { term } = await mountTerminal(app)
+  // Braille with all eight dots, which only the icon font has.
+  term.write(enc.encode("\x1b[?25l\u28ff"))
+  await app.settle()
+  expect(inkOf(app, term, 0, 0)).toBeGreaterThan(0)
+})
+
+test("a character no font has draws as ?", async (app) => {
+  let { term } = await mountTerminal(app)
+  term.write(enc.encode("\x1b[?25l\u4e2d ?"))
+  await app.settle()
+  let missing = cellPixels(app, term, 0, 0)
+  expect(missing.some((p) => p.some((v, i) => v !== rgb(DEFAULT_BG)[i]))).toBe(true)
+  expect(missing).toEqual(cellPixels(app, term, 2, 0))
+})
+
+test("the zoom chords rebuild the glyphs at a new size and resize the grid", async (app) => {
+  let m = await mountTerminal(app)
+  let before = m.term.cell()
+  let [cols] = m.sizes.at(-1)!
+  m.term.write(enc.encode(BLOCK))
+  await app.key("=", { ctrl: true })
+  await app.key("=", { ctrl: true })
+  await app.frame()
+  let after = m.term.cell()
+  expect(after.height).toBeGreaterThan(before.height)
+  expect(m.sizes.at(-1)![0]).toBeLessThan(cols)
+  // Cells were re-encoded against the new cache.
+  expectColor(cellColor(app, m.term, 0, 0), DEFAULT_FG)
+  // Nothing reached the guest, and Ctrl+0 goes back.
+  await app.key("0", { ctrl: true })
+  await app.frame()
+  expect(m.term.cell()).toEqual(before)
+  expect(m.inputs).toEqual([])
 })
 
 // The grid is every whole cell that fits the window less its padding, with
@@ -211,13 +235,10 @@ test("the atlas cache round-trips one byte per pixel", async (app) => {
 // is 0x0 until its first resize lands).
 for (let [w, h, scale] of [[1280, 720, 1], [390, 844, 3]] as const) {
   test(`the grid fills a ${w}x${h}@${scale} window`, async (app) => {
-    let sizes: [number, number][] = []
-    await app.mount(() => (
-      <Terminal atlas={fakeAtlas()} onResize={(c, r) => sizes.push([c, r])} />
-    ))
-    await app.frame()
-    let cols = Math.floor((w * scale - 24) / CELL)
-    let rows = Math.floor((h * scale - 24) / CELL)
-    expect(sizes.at(-1)).toEqual([cols, rows])
+    let m = await mountTerminal(app)
+    let { width, height } = m.term.cell()
+    let cols = Math.floor((w * scale - 24) / width)
+    let rows = Math.floor((h * scale - 24) / height)
+    expect(m.sizes.at(-1)).toEqual([cols, rows])
   }, { size: [w, h], scale })
 }

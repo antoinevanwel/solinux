@@ -20,6 +20,19 @@ export function isPasteChord(e: KeyLike): boolean {
   );
 }
 
+// Font zoom chords, as GUI terminals have them: Ctrl (Cmd on macOS) with
+// = or + to zoom in, - to zoom out, 0 to reset (+ is Shift+= on most
+// layouts). None of these has a control code, so the guest never saw them.
+// Not "_": Ctrl+_ is ^_, readline's undo. Returns the step, 0 for reset,
+// undefined for any other key.
+export function zoomChord(e: KeyLike): 1 | -1 | 0 | undefined {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return undefined;
+  if (e.key === "=" || e.key === "+") return 1;
+  if (e.key === "-") return -1;
+  if (e.key === "0" || e.key === ")") return 0;
+  return undefined;
+}
+
 // W3C KeyboardEvent.key values -> tty byte sequences.
 // Numpad keys need no entries of their own: NumpadEnter arrives as "Enter",
 // and with NumLock off the navigation cluster arrives as ArrowUp/Home/etc.

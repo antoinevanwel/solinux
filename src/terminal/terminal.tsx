@@ -1,6 +1,7 @@
 // A GPU terminal display: a character-cell grid sized to the window, painted
-// with one shader pass over a font atlas. It owns the screen model
-// (screen.ts), the keyboard (mapped in keys.ts) and the repaint loop, and
+// with one shader pass over a lazily filled glyph cache (atlas/glyph-cache.ts).
+// It owns the screen model (screen.ts), the keyboard (mapped in keys.ts), the
+// font size (zoom chords) and the repaint loop, and
 // knows nothing about what produces the byte stream - a VM, a pty, a socket, a test fixture all look
 // the same from here.
 //
@@ -16,7 +17,7 @@
 // (timers, I/O callbacks), not on the frame loop: a frame requested just to
 // give the host a turn is still run and presented by the runtime.
 
-import { createMemo, createEffect, onCleanup } from "solid-js";
+import { createMemo, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   onFrame,
   requestFrame,
@@ -33,14 +34,15 @@ import {
   resizeTexture,
   setTargetParams,
   setTargetSize,
+  setTargetTextures,
 } from "@solidrt/core/gpu";
 
 import { createScreen, type Screen } from "./screen";
 import { TERMINAL_FRAG } from "./shader";
-import { isPasteChord, keyBytes } from "./keys";
+import { isPasteChord, keyBytes, zoomChord } from "./keys";
 import { CURSOR, DEFAULT_BG } from "./theme";
-import { glyphFor } from "../atlas/glyphs";
-import type { Atlas } from "../atlas/cache";
+import { createGlyphCache } from "../atlas/glyph-cache";
+import { FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE } from "../atlas/glyphs";
 
 // Grid floors and window padding, in device pixels. The grid fills the
 // window with as many whole cells as fit; there is no ceiling, so a tall or
@@ -68,19 +70,28 @@ export type TerminalHandle = {
   read(): string;
   // Give the terminal keyboard focus.
   focus(): void;
+  // The current cell size in device pixels (tests, debug tools).
+  cell(): { width: number; height: number };
 };
 
 export type TerminalProps = {
-  atlas: Atlas;
   onReady?: (term: TerminalHandle) => void;
   onInput?: (data: Uint8Array | string) => void;
   onResize?: (cols: number, rows: number) => void;
 };
 
 export function Terminal(props: TerminalProps) {
-  let atlas = untrack(() => props.atlas);
-  let cw = atlas.cellW;
-  let ch = atlas.cellH;
+  // Font size in logical pixels, stepped by the zoom chords. The glyph cache
+  // is built for device pixels, so a display-scale change (the window moved
+  // to another monitor) rebuilds it as a zoom does: the text stays sharp.
+  let [fontSize, setFontSize] = createSignal(FONT_SIZE);
+  let devSize = createMemo(() => fontSize() * displayScale());
+
+  // The current cache. Plain state, swapped by the effect below; `cell` is
+  // its reactive face for the grid memos and the <texture> size.
+  let glyphs = createGlyphCache(untrack(devSize));
+  onCleanup(() => glyphs.destroy());
+  let [cell, setCell] = createSignal({ w: glyphs.cellW, h: glyphs.cellH });
 
   // Character-cell grid sized to the window. Quantized to whole cells, so
   // each memo only notifies when the column/row COUNT actually changes - a
@@ -89,13 +100,13 @@ export function Terminal(props: TerminalProps) {
   let cols = createMemo(() =>
     Math.max(
       MIN_COLS,
-      Math.floor((windowSize().width * displayScale() - PADDING) / cw),
+      Math.floor((windowSize().width * displayScale() - PADDING) / cell().w),
     ),
   );
   let rows = createMemo(() =>
     Math.max(
       MIN_ROWS,
-      Math.floor((windowSize().height * displayScale() - PADDING) / ch),
+      Math.floor((windowSize().height * displayScale() - PADDING) / cell().h),
     ),
   );
 
@@ -121,25 +132,25 @@ export function Terminal(props: TerminalProps) {
   // own. The cursor uniforms are the only params that change after this.
   let shaderId = createShaderTexture(
     TERMINAL_FRAG,
-    curCols * cw,
-    curRows * ch,
+    curCols * glyphs.cellW,
+    curRows * glyphs.cellH,
     {
-      uCellW: cw,
-      uCellH: ch,
-      uAtlasCols: atlas.cols,
+      uCellW: glyphs.cellW,
+      uCellH: glyphs.cellH,
       uCursor: [-1, -1],
       uDefaultBg: DEFAULT_BG,
       uCursorColor: CURSOR,
     },
     {
       label: "terminal-pass",
-      textures: { atlasTex: atlas.id, cellTex },
+      textures: { ...glyphs.textures, cellTex },
     },
   );
 
   // Re-encode the rows the screen model marked dirty and upload just that
   // band of the texture. Typing on one line costs one row; a scroll still
-  // costs the scrolled region.
+  // costs the scrolled region. A codepoint seen for the first time gets its
+  // slot here, and commit() sends its glyph off to be rasterized.
   let paintDirty = () => {
     let y0 = screen.dirtyTop;
     let y1 = Math.min(screen.dirtyBottom, curRows);
@@ -149,10 +160,11 @@ export function Terminal(props: TerminalProps) {
     let end = y1 * curCols;
     for (let i = y0 * curCols; i < end; i++) {
       let o = i * 4;
-      cells[o] = glyphFor(chars[i]);
+      cells[o] = glyphs.slot(chars[i]);
       cells[o + 1] = fg[i];
       cells[o + 2] = bg[i];
     }
+    glyphs.commit();
     uploadTexture(cellTex, cells.subarray(y0 * curCols * 4, end * 4), {
       x: 0,
       y: y0,
@@ -189,7 +201,7 @@ export function Terminal(props: TerminalProps) {
       resizeTexture(cellTex, cells, c, r);
 
       screen.resize(c, r); // marks every row dirty
-      setTargetSize(shaderId, c * cw, r * ch);
+      setTargetSize(shaderId, c * glyphs.cellW, r * glyphs.cellH);
 
       // Paint the resized content now rather than on the next frame.
       paintDirty();
@@ -198,6 +210,28 @@ export function Terminal(props: TerminalProps) {
       props.onResize?.(c, r);
     },
   );
+
+  // A new device font size: build a cache for it, point the shader at its
+  // textures, re-encode every cell (slots belong to a cache) and free the old
+  // one. The new cell size then flows through cols/rows into the resize
+  // effect above, which tells the host when the grid count changed.
+  createEffect(devSize, (size) => {
+    if (size === glyphs.fontSize) return;
+    let old = glyphs;
+    glyphs = createGlyphCache(size);
+    setTargetTextures(shaderId, glyphs.textures);
+    setTargetParams(shaderId, { uCellW: glyphs.cellW, uCellH: glyphs.cellH });
+    setTargetSize(shaderId, curCols * glyphs.cellW, curRows * glyphs.cellH);
+    old.destroy();
+    screen.markAllDirty();
+    paintDirty();
+    setCell({ w: glyphs.cellW, h: glyphs.cellH });
+  });
+
+  let zoom = (step: 1 | -1 | 0) =>
+    setFontSize((s) =>
+      step === 0 ? FONT_SIZE : Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, s + step)),
+    );
 
   // One pending timer at most, for the next cursor blink edge.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -263,6 +297,12 @@ export function Terminal(props: TerminalProps) {
       paste();
       return;
     }
+    let z = zoomChord(e);
+    if (z !== undefined) {
+      e.stopPropagation();
+      zoom(z);
+      return;
+    }
     let bytes = keyBytes(e, screen.appCursorKeys);
     if (bytes === undefined) return;
     input(bytes);
@@ -288,6 +328,7 @@ export function Terminal(props: TerminalProps) {
       return lines.join("\n").replace(/\n+$/, "");
     },
     focus,
+    cell: () => ({ width: glyphs.cellW, height: glyphs.cellH }),
   });
 
   // The host learns the initial grid size the same way it learns about later
@@ -316,8 +357,8 @@ export function Terminal(props: TerminalProps) {
     >
       <texture
         src={shaderId}
-        width={(cols() * cw) / displayScale()}
-        height={(rows() * ch) / displayScale()}
+        width={(cols() * cell().w) / displayScale()}
+        height={(rows() * cell().h) / displayScale()}
       />
     </view>
   );

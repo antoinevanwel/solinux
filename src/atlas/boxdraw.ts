@@ -1,14 +1,13 @@
 // Box drawing (U+2500..U+257F) and block elements (U+2580..U+259F) drawn
-// straight into atlas coverage instead of rasterized from the font.
+// straight into coverage instead of rasterized from the font.
 //
 // Two reasons not to take these from the typeface, even though the built-in
 // mono has them all. They have to tile: a run of U+2500 must read as one
 // unbroken rule and a column of U+2502 must join across rows, so the strokes
-// have to land exactly on the cell edges - while the bake in bake.tsx
-// deliberately shifts each glyph to the phase that sharpens it, which is right
-// for letters and fatal for line art. And the weights become ours to pick: a
-// 1px stem in a 7px cell is a decision, not something to recover from an
-// outline at that size.
+// have to land exactly on the cell edges - and the font draws them for its
+// own line box, not for our cell, whose height is the line rounded up. And
+// the weights become ours to pick: a 1px stem in a 7px cell is a decision,
+// not something to recover from an outline at that size.
 //
 // Everything here is integer pixel work, so the result is crisp by
 // construction and needs no supersampled render or phase search.
@@ -320,7 +319,7 @@ function drawBlock(out: Uint8Array, w: number, h: number, cp: number): void {
 }
 
 // Coverage for one box-drawing or block codepoint, as a w*h byte grid (the
-// same 0..255 coverage the font bake produces). Undefined outside the range.
+// same 0..255 coverage a "mask" font cell holds). Undefined outside the range.
 export function drawBoxGlyph(
   cp: number,
   w: number,

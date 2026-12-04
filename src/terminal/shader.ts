@@ -1,10 +1,12 @@
 // Terminal cell-grid fragment shader: for each pixel, look up its character
-// cell's glyph index and fg/bg colors, sample glyph coverage from the font
-// atlas and blend.
+// cell's glyph slot and fg/bg colors, find the slot's glyph rect in the slot
+// table, sample coverage from the texture the slot names and blend.
 //
 // Cells arrive as one "rgba32ui" texel each, read through a usampler2D as
-// plain integers: x the atlas cell index, y the foreground and z the
-// background as 0xRRGGBB (w unused). One texture, one upload per change.
+// plain integers: x the glyph slot, y the foreground and z the background as
+// 0xRRGGBB (w unused). One texture, one upload per change. The slot table's
+// layout is documented in atlas/glyph-cache.ts; a slot whose glyph has not
+// been rasterized yet has no source and draws as background.
 //
 // The cursor is not in the cell data: it is drawn here from uniforms, so a
 // blink or a cursor move is a uniform write instead of a repaint of the grid.
@@ -21,16 +23,20 @@
 // transfer function to within 1/255 over this range, for two pows instead of
 // a branchy decode), and 1.0 reproduces the old encoded-space blend if the
 // text ever reads too heavy.
+import { TABLE_W, SRC_MONO, SRC_ICONS, SRC_BOX } from "../atlas/glyph-cache";
+
 export const TERMINAL_FRAG = `
 precision highp usampler2D;
 
 const float TEXT_GAMMA = 2.2;
 
-uniform sampler2D atlasTex;
+uniform sampler2D monoTex;
+uniform sampler2D iconTex;
+uniform sampler2D boxTex;
+uniform usampler2D glyphTab;
 uniform usampler2D cellTex;
 uniform float uCellW;
 uniform float uCellH;
-uniform float uAtlasCols;
 uniform vec2 uCursor;
 uniform float uDefaultBg;
 uniform float uCursorColor;
@@ -47,7 +53,7 @@ void main() {
   ivec2 local = ivec2(ip.x - cellXY.x * cw, ip.y - cellXY.y * chh);
 
   uvec4 cell = texelFetch(cellTex, cellXY, 0);
-  int glyph = int(cell.x);
+  int slot = int(cell.x);
   uint fgc = cell.y;
   uint bgc = cell.z;
   if (cellXY == ivec2(uCursor)) {
@@ -56,10 +62,19 @@ void main() {
     bgc = t == uint(uDefaultBg) ? uint(uCursorColor) : t;
   }
 
-  int ac = int(uAtlasCols);
-  ivec2 atlasCell = ivec2(glyph - (glyph / ac) * ac, glyph / ac);
-  ivec2 ap = ivec2(atlasCell.x * cw + local.x, atlasCell.y * chh + local.y);
-  float cov = texelFetch(atlasTex, ap, 0).r;
+  uvec4 g = texelFetch(glyphTab, ivec2(slot % ${TABLE_W}, slot / ${TABLE_W}), 0);
+  ivec2 org = ivec2(int(g.x & 0xffffu), int(g.x >> 16));
+  ivec2 size = ivec2(int(g.y & 0xffffu), int(g.y >> 16));
+  ivec2 p = local - ivec2(int(g.z & 0xffffu) - 32768, int(g.z >> 16) - 32768);
+  float cov = 0.0;
+  if (all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, size))) {
+    // The font atlases are premultiplied white, the box texture r8: red is
+    // coverage in all three.
+    ivec2 ap = org + p;
+    if (g.w == ${SRC_MONO}u) cov = texelFetch(monoTex, ap, 0).r;
+    else if (g.w == ${SRC_ICONS}u) cov = texelFetch(iconTex, ap, 0).r;
+    else if (g.w == ${SRC_BOX}u) cov = texelFetch(boxTex, ap, 0).r;
+  }
 
   vec3 lit = mix(pow(unpackRgb(bgc), vec3(TEXT_GAMMA)), pow(unpackRgb(fgc), vec3(TEXT_GAMMA)), cov);
   fragColor = vec4(pow(lit, vec3(1.0 / TEXT_GAMMA)), 1.0);

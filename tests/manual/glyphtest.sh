@@ -1,8 +1,9 @@
 #!/bin/sh
-# Glyph test for the terminal's font atlas: every line exercises cells the
-# atlas has to supply. Box drawing at all four weights, the arcs and diagonals,
-# block elements and shades, the non-ASCII extras baked from the font, and the
-# codepoints that resolve to a stand-in. See src/atlas/boxdraw.ts and src/atlas/glyphs.ts.
+# Glyph test for the terminal's glyph cache: every line exercises glyphs the
+# cache has to supply. Box drawing at all four weights, the arcs and diagonals,
+# block elements and shades, non-ASCII from the mono font and the icon-font
+# fallback, and the codepoints that resolve to a stand-in. See
+# src/atlas/glyph-cache.ts, src/atlas/boxdraw.ts and src/atlas/glyphs.ts.
 #
 # Runs in the guest (BusyBox ash). To get it there, feed it to the guest tty as
 # a heredoc - the tty is the only channel in - then run it:

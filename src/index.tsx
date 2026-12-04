@@ -1,6 +1,6 @@
 // Minimal Linux in a SolidRT window: TinyEMU (riscv64, wasm cartridge) boots
 // a real kernel + BusyBox rootfs; the guest tty renders through the GPU cell
-// grid in terminal/ (font atlas from atlas/ + one shader pass).
+// grid in terminal/ (glyphs from atlas/ + one shader pass).
 //
 // This file is wiring only - boot the VM (vm/), hand the terminal its byte
 // stream, feed keystrokes back.
@@ -13,14 +13,12 @@ import { registerDebug } from "sol:dev";
 import { bootLinux, loadImages, type ForwardRule, type VMImages } from "./vm/vm";
 import { Terminal, type TerminalHandle } from "./terminal/terminal";
 import { WINDOW_BG } from "./terminal/theme";
-import { createFontAtlas } from "./atlas/font-atlas";
-import type { Atlas } from "./atlas/cache";
 
 // Port forwards, localhost only: a server in the guest on port 80 is
 // http://localhost:8080 in a browser on this machine.
 const FORWARDS: ForwardRule[] = [{ hostPort: 8080, guestPort: 80 }];
 
-function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
+function LinuxTerminal(props: { images: VMImages }) {
   // Assigned synchronously by <Terminal>'s onReady, which runs during its
   // setup - well before the VM's output can arrive (it only runs from the
   // VM's timer).
@@ -57,7 +55,6 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
 
   return (
     <Terminal
-      atlas={props.atlas}
       onReady={(t) => (term = t)}
       onInput={(data) => vm.input(data)}
       // Fires on mount too, so the guest learns its winsize once and then on
@@ -68,28 +65,21 @@ function LinuxTerminal(props: { atlas: Atlas; images: VMImages }) {
 }
 
 function App() {
-  let font = createFontAtlas();
-
-  // The VM images live in assets/ as storage files; fetch them while the
-  // atlas loads or bakes.
+  // The VM images live in assets/ as storage files.
   let [images, setImages] = createSignal<VMImages | undefined>(undefined);
   loadImages()
     .then(setImages)
     .catch((e) => console.log(`[vm] asset load failed: ${e}`));
 
-  // Boot only once the atlas and images arrived and the window has a real
-  // size; the memo keeps later resizes from remounting (and thus rebooting)
-  // the VM.
-  let ready = createMemo(
-    () => !!font.atlas() && !!images() && windowSize().width > 0,
-  );
+  // Boot only once the images arrived and the window has a real size; the
+  // memo keeps later resizes from remounting (and thus rebooting) the VM.
+  let ready = createMemo(() => !!images() && windowSize().width > 0);
 
   return (
     <window alignItems="center" justifyContent="center" title="Solinux">
       <rect detached color={WINDOW_BG} />
-      <font.Baker />
       {ready() ? (
-        <LinuxTerminal atlas={font.atlas()!} images={images()!} />
+        <LinuxTerminal images={images()!} />
       ) : undefined}
     </window>
   );

@@ -2,7 +2,7 @@
 // which keep bubbling.
 
 import { test, expect } from "flux:test"
-import { isPasteChord, keyBytes, type KeyLike } from "../src/terminal/keys"
+import { isPasteChord, keyBytes, zoomChord, type KeyLike } from "../src/terminal/keys"
 
 let key = (k: string, mods: Partial<KeyLike> = {}): KeyLike => ({
   key: k,
@@ -41,4 +41,18 @@ test("paste chords: Ctrl+Shift+V, Shift+Insert, Cmd+V - but not Ctrl+V", () => {
   expect(isPasteChord(key("Insert", { shiftKey: true }))).toBe(true)
   expect(isPasteChord(key("v", { metaKey: true }))).toBe(true)
   expect(isPasteChord(key("v", { ctrlKey: true }))).toBe(false)
+})
+
+test("zoom chords step the font size and never reach the guest", () => {
+  expect(zoomChord(key("=", { ctrlKey: true }))).toBe(1)
+  expect(zoomChord(key("+", { ctrlKey: true, shiftKey: true }))).toBe(1)
+  expect(zoomChord(key("-", { ctrlKey: true }))).toBe(-1)
+  expect(zoomChord(key("0", { metaKey: true }))).toBe(0)
+  expect(zoomChord(key("=", {}))).toBe(undefined)
+  expect(zoomChord(key("-", { ctrlKey: true, altKey: true }))).toBe(undefined)
+  // Ctrl+_ stays ^_ for the guest.
+  expect(zoomChord(key("_", { ctrlKey: true, shiftKey: true }))).toBe(undefined)
+  // Nothing the guest could have read: none of them has a control code.
+  for (let k of ["=", "+", "-", "0", ")"])
+    expect(keyBytes(key(k, { ctrlKey: true }), false)).toBe(undefined)
 })

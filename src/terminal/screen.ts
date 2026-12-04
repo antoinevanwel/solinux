@@ -30,6 +30,9 @@ export type Screen = {
   dirtyTop: number
   dirtyBottom: number
   markClean(): void
+  // Mark every row dirty: the renderer's glyph mapping changed, so every
+  // cell has to be encoded again.
+  markAllDirty(): void
   write(bytes: Uint8Array): void
   // Resize the grid, reflowing content: soft-wrapped lines are re-joined and
   // re-wrapped at the new width, so a line that overflowed the old width spans
@@ -520,6 +523,10 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     markClean: () => {
       screen.dirtyTop = rows
       screen.dirtyBottom = 0
+    },
+    markAllDirty: () => {
+      screen.dirtyTop = 0
+      screen.dirtyBottom = screen.rows
     },
     write,
     resize,
