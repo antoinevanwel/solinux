@@ -28,6 +28,7 @@ import {
   untrack,
 } from "@solidrt/core";
 import type { KeyEvent } from "@solidrt/core";
+import { platform } from "flux:process";
 import {
   createMutableTexture,
   createShaderTexture,
@@ -68,6 +69,23 @@ export function screenInsets() {
     : { top: 0, bottom: 0, left: s.left, right: s.right };
 }
 
+// The font size a terminal starts at, in logical pixels. On Android the
+// window is the screen: logical pixels there are density-independent, so
+// FONT_SIZE is about the same physical size on a phone and a tablet, but a
+// tablet is held farther away. The size grows with the square root of the
+// screen's short side over a phone's, which does not change on rotation:
+// a 411-point phone keeps 10, an 800-point tablet gets 14. A desktop
+// window is not the screen, so it keeps FONT_SIZE.
+const PHONE_SHORT_SIDE = 411;
+
+function startFontSize() {
+  if (platform !== "android") return FONT_SIZE;
+  let size = windowSize();
+  let ratio = Math.min(size.width, size.height) / PHONE_SHORT_SIDE;
+  let scaled = Math.round(FONT_SIZE * Math.sqrt(Math.max(1, ratio)));
+  return Math.min(MAX_FONT_SIZE, scaled);
+}
+
 // Cursor blink, in ms of wall time: on for the first BLINK_ON of every
 // BLINK_PERIOD. Time-based, so the rate does not follow the refresh rate.
 // Date.now(), not the frame tick: across a gap over half a second the tick
@@ -99,7 +117,9 @@ export function Terminal(props: TerminalProps) {
   // Font size in logical pixels, stepped by the zoom chords. The glyph cache
   // is built for device pixels, so a display-scale change (the window moved
   // to another monitor) rebuilds it as a zoom does: the text stays sharp.
-  let [fontSize, setFontSize] = createSignal(FONT_SIZE);
+  // It starts at startFontSize(), read once, and a zoom reset returns there.
+  let startSize = untrack(startFontSize);
+  let [fontSize, setFontSize] = createSignal(startSize);
   let devSize = createMemo(() => fontSize() * displayScale());
 
   // The current cache. Plain state, swapped by the effect below; `cell` is
@@ -243,7 +263,7 @@ export function Terminal(props: TerminalProps) {
 
   let zoom = (step: 1 | -1 | 0) =>
     setFontSize((s) =>
-      step === 0 ? FONT_SIZE : Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, s + step)),
+      step === 0 ? startSize : Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, s + step)),
     );
 
   // One pending timer at most, for the next cursor blink edge.
