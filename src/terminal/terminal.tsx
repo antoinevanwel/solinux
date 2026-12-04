@@ -23,6 +23,7 @@ import {
   requestFrame,
   displayScale,
   windowSize,
+  safeArea,
   setFocus,
   untrack,
 } from "@solidrt/core";
@@ -52,6 +53,20 @@ import { FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE } from "../atlas/glyphs";
 const MIN_COLS = 20;
 const MIN_ROWS = 10;
 const PADDING = 24;
+
+// The edges the terminal keeps clear, in logical points: the safe-area
+// insets along the window's long axis only (top and bottom in portrait,
+// left and right in landscape). That is where a camera cutout sits, and
+// those two bands already cover the rounded corners, so the insets on the
+// other edges - 30 points each on a Pixel 7 in fullscreen - would only cost
+// columns.
+export function screenInsets() {
+  let s = safeArea();
+  let size = windowSize();
+  return size.height >= size.width
+    ? { top: s.top, bottom: s.bottom, left: 0, right: 0 }
+    : { top: 0, bottom: 0, left: s.left, right: s.right };
+}
 
 // Cursor blink, in ms of wall time: on for the first BLINK_ON of every
 // BLINK_PERIOD. Time-based, so the rate does not follow the refresh rate.
@@ -97,18 +112,16 @@ export function Terminal(props: TerminalProps) {
   // each memo only notifies when the column/row COUNT actually changes - a
   // sub-cell drag produces no churn - and that transition is what drives a
   // rebuild.
-  let cols = createMemo(() =>
-    Math.max(
-      MIN_COLS,
-      Math.floor((windowSize().width * displayScale() - PADDING) / cell().w),
-    ),
-  );
-  let rows = createMemo(() =>
-    Math.max(
-      MIN_ROWS,
-      Math.floor((windowSize().height * displayScale() - PADDING) / cell().h),
-    ),
-  );
+  // The room is the window inside screenInsets() (the app pads the window by
+  // them, so the grid centers there).
+  let cols = createMemo(() => {
+    let room = windowSize().width - screenInsets().left - screenInsets().right;
+    return Math.max(MIN_COLS, Math.floor((room * displayScale() - PADDING) / cell().w));
+  });
+  let rows = createMemo(() => {
+    let room = windowSize().height - screenInsets().top - screenInsets().bottom;
+    return Math.max(MIN_ROWS, Math.floor((room * displayScale() - PADDING) / cell().h));
+  });
 
   // Current grid size and the cell buffer the render loop and repaint close
   // over. Four uint32 per cell (glyph index, fg, bg, unused) - the

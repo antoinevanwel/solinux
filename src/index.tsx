@@ -7,11 +7,12 @@
 
 import { createMemo, onCleanup, onSettled } from "solid-js";
 import { render, createSignal, windowSize, untrack } from "@solidrt/core";
+import { platform } from "flux:process";
 
 import { registerDebug } from "sol:dev";
 
 import { bootLinux, loadImages, type ForwardRule, type VMImages } from "./vm/vm";
-import { Terminal, type TerminalHandle } from "./terminal/terminal";
+import { Terminal, screenInsets, type TerminalHandle } from "./terminal/terminal";
 import { WINDOW_BG } from "./terminal/theme";
 
 // Port forwards, localhost only: a server in the guest on port 80 is
@@ -76,7 +77,19 @@ function App() {
   let ready = createMemo(() => !!images() && windowSize().width > 0);
 
   return (
-    <window alignItems="center" justifyContent="center" title="Solinux">
+    // On a phone or tablet the terminal takes the whole screen, status and
+    // navigation bars hidden. The padding keeps the grid, which centers in
+    // what is left, clear of a camera cutout or rounded corners.
+    <window
+      fullscreen={platform === "android"}
+      alignItems="center"
+      justifyContent="center"
+      paddingTop={screenInsets().top}
+      paddingRight={screenInsets().right}
+      paddingBottom={screenInsets().bottom}
+      paddingLeft={screenInsets().left}
+      title="Solinux"
+    >
       <rect detached color={WINDOW_BG} />
       {ready() ? (
         <LinuxTerminal images={images()!} />
