@@ -151,7 +151,7 @@ function App() {
   );
 
   return (
-    <window alignItems="center" justifyContent="center">
+    <window alignItems="center" justifyContent="center" title="Solinux">
       <rect detached color="#05070a" />
       {atlas() ? (
         ready() ? (

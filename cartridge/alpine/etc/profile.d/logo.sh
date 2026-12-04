@@ -17,4 +17,4 @@ fi
 unset cols
 printf '\n  \033[90mLinux %s · Alpine %s · %s\033[0m\n' \
   "$(uname -r)" "$(cat /etc/alpine-release)" "$(uname -m)"
-printf '  \033[90mapk add <pkg> works; nothing survives a restart.\033[0m\n\n'
+printf '  \033[90mapk add <pkg> to add packages; nothing survives a restart.\033[0m\n\n'

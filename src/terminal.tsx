@@ -39,7 +39,8 @@ import { createScreen, DEFAULT_BG, type Screen } from "./term";
 import { TERMINAL_FRAG } from "./shaders/terminal-frag";
 import { glyphFor, type Atlas } from "./atlas";
 
-// W3C KeyboardEvent.key values -> tty byte sequences (vt102-flavored).
+// W3C KeyboardEvent.key values -> tty byte sequences, as xterm sends them
+// (the guest runs with TERM=xterm-256color).
 // Numpad keys need no entries of their own: NumpadEnter arrives as "Enter",
 // and with NumLock off the navigation cluster arrives as ArrowUp/Home/etc.
 // Paste chords: Ctrl+Shift+V and Shift+Insert as Linux terminals have them
@@ -58,16 +59,23 @@ const KEYSEQ: Record<string, string> = {
   Backspace: "\x7f",
   Tab: "\t",
   Escape: "\x1b",
-  ArrowUp: "\x1b[A",
-  ArrowDown: "\x1b[B",
-  ArrowRight: "\x1b[C",
-  ArrowLeft: "\x1b[D",
-  Home: "\x1b[1~",
   Insert: "\x1b[2~",
   Delete: "\x1b[3~",
-  End: "\x1b[4~",
   PageUp: "\x1b[5~",
   PageDown: "\x1b[6~",
+};
+
+// The cursor keys' final bytes. They go out as CSI (ESC [ A) normally and as
+// SS3 (ESC O A) once the guest enables application cursor keys (DECCKM) -
+// which curses programs do whenever terminfo says the terminal is an xterm,
+// and then they recognize only the SS3 form.
+const CURSOR_KEYS: Record<string, string> = {
+  ArrowUp: "A",
+  ArrowDown: "B",
+  ArrowRight: "C",
+  ArrowLeft: "D",
+  Home: "H",
+  End: "F",
 };
 
 // Grid floors and window padding, in device pixels. The grid fills the
@@ -296,6 +304,11 @@ export function Terminal(props: TerminalProps) {
     if (isPasteChord(e)) {
       e.stopPropagation();
       paste();
+      return;
+    }
+    let final = CURSOR_KEYS[e.key];
+    if (final) {
+      send((screen.appCursorKeys ? "\x1bO" : "\x1b[") + final);
       return;
     }
     let seq = KEYSEQ[e.key];

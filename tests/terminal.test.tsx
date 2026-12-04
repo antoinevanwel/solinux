@@ -133,6 +133,19 @@ test("keys and typed text reach the host as tty bytes", async (app) => {
   expect(text).toBe("ls\r\x1b[A")
 })
 
+test("cursor keys switch to SS3 while the guest enables DECCKM", async (app) => {
+  let m = await mountTerminal(app)
+  let sent = () => m.inputs.map((d) => (typeof d === "string" ? d : String.fromCharCode(...d))).join("")
+  await app.key("ArrowLeft")
+  await app.key("Home")
+  m.term.write(new TextEncoder().encode("\x1b[?1h"))
+  await app.key("ArrowLeft")
+  await app.key("End")
+  m.term.write(new TextEncoder().encode("\x1b[?1l"))
+  await app.key("ArrowUp")
+  expect(sent()).toBe("\x1b[D\x1b[H\x1bOD\x1bOF\x1b[A")
+})
+
 let inputText = (m: Mounted) =>
   m.inputs.map((d) => (typeof d === "string" ? d : String.fromCharCode(...d))).join("")
 

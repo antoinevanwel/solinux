@@ -1,5 +1,5 @@
 {
-  "name": "linux",
+  "name": "solinux",
   "type": "module",
   "private": true,
   "scripts": {

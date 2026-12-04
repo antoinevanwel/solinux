@@ -141,3 +141,14 @@ test("a cursor position request is answered through the reply callback", () => {
   s.write(enc.encode("\x1b[3;4H\x1b[6n"))
   expect(replies).toEqual(["\x1b[3;4R"])
 })
+
+test("DECSET 1 turns on application cursor keys, DECRST and a full reset turn them off", () => {
+  let s = screenOf()
+  expect(s.appCursorKeys).toBe(false)
+  s.write(enc.encode("\x1b[?1h"))
+  expect(s.appCursorKeys).toBe(true)
+  s.write(enc.encode("\x1b[?1l"))
+  expect(s.appCursorKeys).toBe(false)
+  s.write(enc.encode("\x1b[?1h\x1bc"))
+  expect(s.appCursorKeys).toBe(false)
+})

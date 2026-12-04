@@ -17,6 +17,10 @@ export type Screen = {
   // The guest asked for bracketed paste (DECSET 2004): wrap pasted text in
   // ESC[200~ ... ESC[201~ so it can tell a paste from typing.
   bracketedPaste: boolean
+  // The guest switched the cursor keys to application mode (DECSET 1, DECCKM;
+  // curses programs do it through terminfo's smkx): arrows, Home and End are
+  // then sent as SS3 (ESC O A) instead of CSI (ESC [ A).
+  appCursorKeys: boolean
   // The rows whose cells changed since the consumer last called markClean(),
   // as [dirtyTop, dirtyBottom) - empty when dirtyTop >= dirtyBottom. Cursor
   // moves alone do not dirty a row: the renderer draws the cursor itself, so
@@ -77,6 +81,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
   let cy = 0
   let cursorVisible = true
   let bracketedPaste = false
+  let appCursorKeys = false
   let savedX = 0
   let savedY = 0
   let regionTop = 0
@@ -275,7 +280,8 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
         let on = cmd === "h"
         if (priv) {
           for (let p of params) {
-            if (p === 25) cursorVisible = on
+            if (p === 1) appCursorKeys = on
+            else if (p === 25) cursorVisible = on
             else if (p === 2004) bracketedPaste = on
             else if (p === 1049 || p === 47 || p === 1047) {
               // alternate screen approximated as clear-on-switch
@@ -335,6 +341,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
           cx = 0; cy = 0
           cursorVisible = true
           bracketedPaste = false
+          appCursorKeys = false
           break
         }
         case 0x28: case 0x29: case 0x23: state = ST_ESC + 16; break // ( ) # eat one
@@ -378,6 +385,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     screen.cursorY = cy
     screen.cursorVisible = cursorVisible
     screen.bracketedPaste = bracketedPaste
+    screen.appCursorKeys = appCursorKeys
   }
 
   let resize = (newCols: number, newRows: number) => {
@@ -512,6 +520,7 @@ export function createScreen(cols: number, rows: number, reply?: (s: string) => 
     cursorY: 0,
     cursorVisible: true,
     bracketedPaste: false,
+    appCursorKeys: false,
     // Everything is dirty until the consumer has painted it once.
     dirtyTop: 0,
     dirtyBottom: rows,
