@@ -30,7 +30,9 @@ PK_COMMIT=$(sed -n 's/^riscv-pk *//p' "$DISK_DIR/patches/readme.txt")
 LINUX_TGZ=$CACHE/riscv-linux-$LINUX_COMMIT.tar.gz
 PK_TGZ=$CACHE/riscv-pk-$PK_COMMIT.tar.gz
 
-APORTS=https://gitlab.alpinelinux.org/alpine/aports/-/archive
+# Alpine's GitHub mirror: gitlab.alpinelinux.org answers cloud CI runners
+# with HTTP 418.
+APORTS=https://github.com/alpinelinux/aports.git
 DISTFILES=https://distfiles.alpinelinux.org/distfiles/$ALPINE_BRANCH
 
 fetch() { # url file
@@ -56,6 +58,18 @@ packages() {
 # aports/<origin>: the APKBUILD and Alpine's patches and files, at the
 # commit the package was built from, then the upstream tarballs it names,
 # verified against its sha512sums.
+# aports <path> at <commit> into <dir>: a one-commit fetch without blobs,
+# then git archive pulls in just the blobs under <path>.
+aports_at() { # commit path dir
+	local repo=$CACHE/aports.git
+	[ -d "$repo" ] || {
+		git init -q --bare "$repo"
+		git -C "$repo" remote add origin "$APORTS"
+	}
+	git -C "$repo" fetch -q --depth=1 --filter=blob:none origin "$1"
+	git -C "$repo" archive "$1" "$2" | tar x -C "$3" --strip-components=2
+}
+
 fetch_alpine() {
 	local origin commit dir sum file
 	origins | while read -r origin commit; do
@@ -63,8 +77,7 @@ fetch_alpine() {
 		if [ ! -f "$dir/APKBUILD" ]; then
 			echo "fetching aports/$origin..." >&2
 			mkdir -p "$dir"
-			curl -fsSL "$APORTS/$commit/aports.tar.gz?path=main/$origin" |
-				tar xz -C "$dir" --strip-components=3
+			aports_at "$commit" "main/$origin" "$dir"
 		fi
 		sed -n '/^sha512sums="/,/"$/p' "$dir/APKBUILD" | { grep -E '^[0-9a-f]{128} ' || true; } |
 			while read -r sum file; do
