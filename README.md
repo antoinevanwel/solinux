@@ -22,7 +22,15 @@ Prebuilt binaries from the [latest release](https://github.com/antoinevanwel/sol
 | Source of the third-party binaries | [solinux-sources.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-sources.tar.gz) |
 
 Each archive holds a single executable, `solinux` (`solinux.exe` on
-Windows), with its license notices next to it. The binaries are not signed:
+Windows), with its license notices next to it.
+
+These builds are not optimized for size. The disk image is shipped at full
+size, free space included, and the APK stores it uncompressed. The executables
+carry the complete stock SolidRT runtime, including features SoLinux doesn't
+use, such as video encoding and peer-to-peer networking. A runtime built with
+only the features SoLinux needs would be considerably smaller.
+
+The binaries are not signed:
 
 - macOS: the first launch is blocked. Run
   `xattr -d com.apple.quarantine solinux` once, or allow it under System
