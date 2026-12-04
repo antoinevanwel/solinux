@@ -4,6 +4,10 @@ Linux in a SolidRT window: [TinyEMU](https://bellard.org/tinyemu/), compiled to
 WebAssembly, boots Alpine Linux (riscv64). The console renders as a GPU
 terminal. The guest has network access, so `apk add` works.
 
+> This is a demo application for [SolidRT](https://solidrt.com). It
+> exists to show what SolidRT can do, and building it is how SolidRT itself
+> gets tested and pushed forward: gaps found here become fixes upstream.
+
 ```sh
 bun install
 bun run dev     # run the app
@@ -37,8 +41,9 @@ Then open http://localhost:8080. The rules are `FORWARDS` in
 ## Storage
 
 The disk image is loaded into memory at boot and never written back, so
-every launch starts fresh. There's only a few MB of free space. Raise
-`ALPINE_IMG_MB` in the [Makefile](cartridge/Makefile) for more.
+every launch starts fresh. The 32 MB image leaves about 22 MB free. Raise
+`ALPINE_IMG_MB` in the [Makefile](cartridge/Makefile) for more, then run
+`make alpine`.
 
 ## Debug commands
 

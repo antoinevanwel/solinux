@@ -32,7 +32,7 @@ ALPINE_VERSION := 3.24.4
 ALPINE_BRANCH  := v3.24
 ALPINE_SHA256  := 010683db6c73b3ad1c334fc8f93f64ae748ef67ae6d69e964929aeaf8517bff3
 ALPINE_URL     := https://dl-cdn.alpinelinux.org/alpine/$(ALPINE_BRANCH)/releases/riscv64/alpine-minirootfs-$(ALPINE_VERSION)-riscv64.tar.gz
-ALPINE_IMG_MB  := 16
+ALPINE_IMG_MB  := 32
 
 BUILD    := build
 ASSETS   := ../assets
@@ -98,7 +98,7 @@ alpine: $(ASSETS)/root-alpine.bin
 
 $(ASSETS)/root-alpine.bin: $(BUILD)/alpine-minirootfs.tar.gz \
 		alpine/etc/inittab alpine/etc/init.d/rcS alpine/etc/hostname \
-		alpine/etc/profile.d/logo.sh alpine/etc/profile.d/term.sh
+		alpine/etc/profile.d/logo.sh alpine/etc/profile.d/term.sh Makefile
 	@mkdir -p $(ASSETS)
 	@rm -rf $(BUILD)/alpine-root
 	@mkdir -p $(BUILD)/alpine-root
