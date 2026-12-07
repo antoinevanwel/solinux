@@ -12,7 +12,9 @@
 //           (boxdraw.ts) so line art tiles across cells exactly
 //
 // Font cells are made on the runtime's worker thread and land a frame or so
-// later; until then the slot draws as blank. A cache is built for one device
+// later; until then the slot draws as blank. The cache never forgets a slot,
+// so it holds every glyph it gives one: the atlas never evicts a cell the
+// slot table points at. A cache is built for one device
 // pixel size: a zoom or a display-scale change builds a new one.
 //
 // Slot table: one rgba32ui texel per slot, TABLE_W slots per row, slot 0
@@ -27,10 +29,11 @@ import {
   destroyFont,
   fontAtlas,
   glyphCells,
+  holdGlyphs,
   prepareText,
   requestGlyphs,
   type FontId,
-  type GlyphCell,
+  type GlyphCells,
 } from "flux:font";
 import {
   createMutableTexture,
@@ -92,10 +95,14 @@ type Face = {
   slots: Map<number, number>;
   // Glyph ids requested since the last commit.
   pending: number[];
-  // Atlas size the placements were read at; a change moves every cell.
-  atlasW: number;
-  atlasH: number;
+  // The atlas's move count the placements were read at; a change means
+  // every cell moved (a growth or a repack).
+  moves: number;
 };
+
+// Each face is its own font with no fallback chain, so every glyph is face
+// index 0 of its font. A face column of zeros, as long as `n`.
+let zeros = (n: number) => new Uint16Array(n);
 
 export function createGlyphCache(fontSize: number): GlyphCache {
   let makeFace = (family: string, src: number): Face => {
@@ -103,8 +110,7 @@ export function createGlyphCache(fontSize: number): GlyphCache {
       { fontFamily: family, fontSize, fontWeight: 400 },
       { cells: "mask", hint: "full", label: `font-${family}` },
     );
-    let a = fontAtlas(font);
-    return { font, src, baseline: 0, slots: new Map(), pending: [], atlasW: a.width, atlasH: a.height };
+    return { font, src, baseline: 0, slots: new Map(), pending: [], moves: fontAtlas(font).moves };
   };
   let mono = makeFace(FONT, SRC_MONO);
   let icons = makeFace(ICON_FONT, SRC_ICONS);
@@ -189,16 +195,18 @@ export function createGlyphCache(fontSize: number): GlyphCache {
     if (row + 1 > dirtyBottom) dirtyBottom = row + 1;
   };
 
-  let place = (f: Face, s: number, c: GlyphCell | null) => {
-    if (!c || c.width === 0 || c.height === 0) write(s, SRC_NONE, 0, 0, 0, 0, 0, 0);
-    else write(s, f.src, c.x, c.y, c.width, c.height, c.left, f.baseline - c.top);
+  // Cell i of `c` into slot s. A cell that is not ready (a color glyph, a
+  // full atlas) or has no ink draws as blank.
+  let place = (f: Face, s: number, c: GlyphCells, i: number) => {
+    if (!c.ready[i] || c.width[i] === 0 || c.height[i] === 0) write(s, SRC_NONE, 0, 0, 0, 0, 0, 0);
+    else write(s, f.src, c.x[i], c.y[i], c.width[i], c.height[i], c.left[i], f.baseline - c.top[i]);
   };
 
-  // A grown atlas moved every cell: re-read all the face's placements.
+  // The cells moved: re-read all the face's placements.
   let replaceAll = (f: Face) => {
-    let ids = [...f.slots.keys()];
-    let cells = glyphCells(f.font, ids);
-    for (let i = 0; i < ids.length; i++) place(f, f.slots.get(ids[i])!, cells[i]);
+    let ids = Uint16Array.from(f.slots.keys());
+    let cells = glyphCells(f.font, zeros(ids.length), ids);
+    for (let i = 0; i < ids.length; i++) place(f, f.slots.get(ids[i])!, cells, i);
   };
 
   // The face's glyph id for one character, 0 for one it lacks.
@@ -213,6 +221,7 @@ export function createGlyphCache(fontSize: number): GlyphCache {
     s = alloc();
     f.slots.set(id, s);
     f.pending.push(id);
+    holdGlyphs(f.font, [0], [id]);
     return s;
   };
 
@@ -260,18 +269,17 @@ export function createGlyphCache(fontSize: number): GlyphCache {
     upload();
     for (let f of faces) {
       if (f.pending.length === 0) continue;
-      let ids = f.pending;
+      let ids = Uint16Array.from(f.pending);
       f.pending = [];
-      requestGlyphs(f.font, ids)
+      requestGlyphs(f.font, zeros(ids.length), ids)
         .then((cells) => {
           if (destroyed) return;
-          let a = fontAtlas(f.font);
-          if (a.width !== f.atlasW || a.height !== f.atlasH) {
-            f.atlasW = a.width;
-            f.atlasH = a.height;
+          let moves = fontAtlas(f.font).moves;
+          if (moves !== f.moves) {
+            f.moves = moves;
             replaceAll(f);
           } else {
-            for (let i = 0; i < ids.length; i++) place(f, f.slots.get(ids[i])!, cells[i]);
+            for (let i = 0; i < ids.length; i++) place(f, f.slots.get(ids[i])!, cells, i);
           }
           // The table is a live sampler input: uploading it repaints.
           upload();
