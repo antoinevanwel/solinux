@@ -63,7 +63,7 @@ async function mountTerminal(app: App): Promise<Mounted> {
       onResize={(c, r) => m.sizes.push([c, r])}
     />
   ))
-  await app.frame()
+  await app.settle()
   return m
 }
 
@@ -72,7 +72,7 @@ let enc = new TextEncoder()
 test("written cells draw their glyph in the foreground on the background", async (app) => {
   let { term } = await mountTerminal(app)
   term.write(enc.encode(BLOCK))
-  await app.frame()
+  await app.settle()
   expectColor(cellColor(app, term, 0, 0), DEFAULT_FG)
   expectColor(cellColor(app, term, 3, 0), DEFAULT_BG)
 })
@@ -80,7 +80,7 @@ test("written cells draw their glyph in the foreground on the background", async
 test("SGR colors reach the shader through the integer cell texture", async (app) => {
   let { term } = await mountTerminal(app)
   term.write(enc.encode("\x1b[38;2;255;0;0m\x1b[48;2;0;0;255m" + BLOCK + " \x1b[0m"))
-  await app.frame()
+  await app.settle()
   expectColor(cellColor(app, term, 0, 0), 0xff0000) // glyph ink: foreground
   expectColor(cellColor(app, term, 1, 0), 0x0000ff) // blank: background
 })
@@ -88,9 +88,9 @@ test("SGR colors reach the shader through the integer cell texture", async (app)
 test("a later write to another row uploads that band without disturbing the rest", async (app) => {
   let { term } = await mountTerminal(app)
   term.write(enc.encode(BLOCK))
-  await app.frame()
+  await app.settle()
   term.write(enc.encode("\x1b[3;5H" + BLOCK))
-  await app.frame()
+  await app.settle()
   expectColor(cellColor(app, term, 0, 0), DEFAULT_FG)
   expectColor(cellColor(app, term, 4, 2), DEFAULT_FG)
   expectColor(cellColor(app, term, 4, 1), DEFAULT_BG)
@@ -100,7 +100,7 @@ test("a later write to another row uploads that band without disturbing the rest
 test("the cursor is drawn by the shader and blinks on frame time", async (app) => {
   let { term } = await mountTerminal(app)
   term.write(enc.encode("\x1b[2;3H"))
-  await app.frame()
+  await app.settle()
   // Blink on: the block shows on the cursor cell only.
   expectColor(cellColor(app, term, 2, 1), DEFAULT_FG)
   expectColor(cellColor(app, term, 3, 1), DEFAULT_BG)
@@ -115,7 +115,7 @@ test("the cursor is drawn by the shader and blinks on frame time", async (app) =
 test("a hidden cursor is not drawn", async (app) => {
   let { term } = await mountTerminal(app)
   term.write(enc.encode("\x1b[?25l"))
-  await app.frame()
+  await app.settle()
   expectColor(cellColor(app, term, 0, 0), DEFAULT_BG)
 })
 
@@ -216,7 +216,7 @@ test("the zoom chords rebuild the glyphs at a new size and resize the grid", asy
   m.term.write(enc.encode(BLOCK))
   await app.key("=", { ctrl: true })
   await app.key("=", { ctrl: true })
-  await app.frame()
+  await app.settle()
   let after = m.term.cell()
   expect(after.height).toBeGreaterThan(before.height)
   expect(m.sizes.at(-1)![0]).toBeLessThan(cols)
@@ -224,7 +224,7 @@ test("the zoom chords rebuild the glyphs at a new size and resize the grid", asy
   expectColor(cellColor(app, m.term, 0, 0), DEFAULT_FG)
   // Nothing reached the guest, and Ctrl+0 goes back.
   await app.key("0", { ctrl: true })
-  await app.frame()
+  await app.settle()
   expect(m.term.cell()).toEqual(before)
   expect(m.inputs).toEqual([])
 })
