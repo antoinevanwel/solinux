@@ -48,6 +48,15 @@ jobs:
         if: matrix.name == 'linux-x64'
         run: bun run check
 
+      # The test host renders offscreen through EGL; the runner image ships
+      # no GL libraries, so add Mesa's.
+      - name: Install Mesa
+        if: matrix.name == 'linux-x64'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2 libgl1-mesa-dri
+      - name: Test
+        if: matrix.name == 'linux-x64'
+        run: bun run test
+
       - name: Pack
         run: |
           out=stage/solinux-${{ matrix.name }}
