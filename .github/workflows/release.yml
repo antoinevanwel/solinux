@@ -40,7 +40,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
 
@@ -67,7 +67,7 @@ jobs:
             tar czf "../solinux-${{ matrix.name }}.tar.gz" "solinux-${{ matrix.name }}"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: solinux-${{ matrix.name }}
           path: solinux-${{ matrix.name }}.*
@@ -76,14 +76,14 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - name: Pack APK
         run: |
           bun run sol pack --apk -o dist/solinux.apk
           mv dist/solinux-arm64-v8a.apk solinux-android-arm64.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: solinux-android-arm64
           path: solinux-android-arm64.apk
@@ -94,14 +94,14 @@ jobs:
   sources:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: cartridge/build
           key: cartridge-${{ hashFiles('cartridge/Makefile', 'cartridge/legal.sh') }}
       - run: make sources
       - run: tar czf solinux-sources.tar.gz -C dist sources
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: solinux-sources
           path: solinux-sources.tar.gz
@@ -114,7 +114,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
