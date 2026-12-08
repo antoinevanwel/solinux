@@ -90,7 +90,7 @@ function App() {
       paddingLeft={screenInsets().left}
       title="Solinux"
     >
-      <rect detached color={WINDOW_BG} />
+      <d-rect color={WINDOW_BG} />
       {ready() ? (
         <LinuxTerminal images={images()!} />
       ) : undefined}

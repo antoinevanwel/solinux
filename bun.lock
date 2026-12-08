@@ -7,14 +7,14 @@
       "dependencies": {
         "@solidjs/signals": "2.0.1",
         "@solidjs/universal": "2.0.1",
-        "@solidrt/core": "0.0.92",
+        "@solidrt/core": "0.0.93",
         "solid-js": "2.0.1",
       },
       "devDependencies": {
-        "@solidrt/android-arm64-v8a": "^0.0.92",
-        "@solidrt/cli": "0.0.92",
-        "@solidrt/flux-types": "0.0.92",
-        "@solidrt/test": "0.0.92",
+        "@solidrt/android-arm64-v8a": "^0.0.93",
+        "@solidrt/cli": "0.0.93",
+        "@solidrt/flux-types": "0.0.93",
+        "@solidrt/test": "0.0.93",
         "typescript": "^7",
       },
     },
@@ -102,23 +102,23 @@
 
     "@solidjs/universal": ["@solidjs/universal@2.0.1", "", { "peerDependencies": { "solid-js": "^2.0.1" } }, "sha512-bokfZ7zVjvzGHLibwa3ozQ6ApsiXDuzrlRndDn5uHbGQ98f7XcIErW4BzPH4Lj1YlOLHQc8zhcWp9shxmyUe4A=="],
 
-    "@solidrt/android-arm64-v8a": ["@solidrt/android-arm64-v8a@0.0.92", "", {}, "sha512-+YfLKlmGgqYB/4/8q8O/WV4bEjaGUX3F7ghq7BqR+ZMfN4eDwtZgFVnhLnYEWHk03GqHJh23V5dRnzf2sJU9vw=="],
+    "@solidrt/android-arm64-v8a": ["@solidrt/android-arm64-v8a@0.0.93", "", {}, "sha512-MjJgKgHoElVNmf8Oq2cPgPSkEzFv/LDLwicITvM2SD256P7vAIPWxekZhdse+UephwZRzkL2RRJ5CZ5PGoXxhw=="],
 
-    "@solidrt/cli": ["@solidrt/cli@0.0.92", "", { "dependencies": { "@babel/core": "^7.0.0", "@babel/plugin-syntax-jsx": "^7.0.0", "@babel/preset-typescript": "^7.0.0", "@clack/prompts": "^1.7.0", "@jridgewell/remapping": "^2.3.0", "@jridgewell/trace-mapping": "^0.3.25", "@modelcontextprotocol/sdk": "^1.29.0", "@solidjs/babel-plugin": "2.0.1", "bonjour-service": "^1.4.0", "qrcode-generator": "^2.0.4", "zod": "^4.4.3" }, "optionalDependencies": { "@solidrt/darwin-arm64": "0.0.92", "@solidrt/linux-arm64-gnu": "0.0.92", "@solidrt/linux-x64-gnu": "0.0.92", "@solidrt/win32-x64-msvc": "0.0.92" }, "peerDependencies": { "typescript": "^7" }, "bin": { "sol": "bin/sol" } }, "sha512-BnFifv7xolzbsRfWnTlbin64A7MFd7kPezJw+K5LVluTXsxseL6XjUg9rV45AW7cUTlVQVWy9vSZqGI60hrWig=="],
+    "@solidrt/cli": ["@solidrt/cli@0.0.93", "", { "dependencies": { "@babel/core": "^7.0.0", "@babel/plugin-syntax-jsx": "^7.0.0", "@babel/preset-typescript": "^7.0.0", "@clack/prompts": "^1.7.0", "@jridgewell/remapping": "^2.3.0", "@jridgewell/trace-mapping": "^0.3.25", "@modelcontextprotocol/sdk": "^1.29.0", "@solidjs/babel-plugin": "2.0.1", "bonjour-service": "^1.4.0", "qrcode-generator": "^2.0.4", "zod": "^4.4.3" }, "optionalDependencies": { "@solidrt/darwin-arm64": "0.0.93", "@solidrt/linux-arm64-gnu": "0.0.93", "@solidrt/linux-x64-gnu": "0.0.93", "@solidrt/win32-x64-msvc": "0.0.93" }, "peerDependencies": { "typescript": "^7" }, "bin": { "sol": "bin/sol" } }, "sha512-tF55TZlzRjTpaJz4VHrBB1YGR4MSZUOcDAG6ioBWahg4nv0kRfoY9TvMDReff8gG/P2xpr8oFaZth+OOtffm1A=="],
 
-    "@solidrt/core": ["@solidrt/core@0.0.92", "", { "peerDependencies": { "@solidjs/signals": "2.0.1", "@solidjs/universal": "2.0.1", "solid-js": "2.0.1" } }, "sha512-kPGStx7WHxU3UEsx0TPu6RdrJvsfndQrE1SR/RVH7fPYPP873L4s8mbQqbu3eOYJ4BkgKjt8zJe4DMtTB6Vwxw=="],
+    "@solidrt/core": ["@solidrt/core@0.0.93", "", { "peerDependencies": { "@solidjs/signals": "2.0.1", "@solidjs/universal": "2.0.1", "solid-js": "2.0.1" } }, "sha512-7MkBGAPF8Qyie3zmXAW2UyyT/JfCwVRiGwBnCwPHYvRzVEjoTpb2jZ2nXPhhVKSD5vtPp7XDwrzq5Mr911ggkQ=="],
 
-    "@solidrt/darwin-arm64": ["@solidrt/darwin-arm64@0.0.92", "", { "os": "darwin", "cpu": "arm64" }, "sha512-O/4wa/ZtsKdyn3Fl2BB2B6xVdiLEWbfuO7VFUIp8bs+D9dAo7LZP8/b0dckfsUgh2I3LIOvI4xobEIQZ5DC8XA=="],
+    "@solidrt/darwin-arm64": ["@solidrt/darwin-arm64@0.0.93", "", { "os": "darwin", "cpu": "arm64" }, "sha512-TW7rWwFSZG0OhIVg4apAmttIQgTm18ujqW/BMWMvSOnOHgmEix50E4wh7vxD9wV/1lr8aN91MxCM6K1BdMdJcw=="],
 
-    "@solidrt/flux-types": ["@solidrt/flux-types@0.0.92", "", {}, "sha512-6WOP2Uz7C92qHQjV4vHOeH23uqnyvuG1OGEeI24Rjefp4ytgKVstEa1a9bWpttpJCzm6hywbAzAVj2pm/tgF4Q=="],
+    "@solidrt/flux-types": ["@solidrt/flux-types@0.0.93", "", {}, "sha512-Hm/CCRuYMx252+csjfLrzetw72YeR/NHytFMIIzwVsW9tLJATPDQWekD0iJZrhYJnF01eusoekQTQEpfgWshfg=="],
 
-    "@solidrt/linux-arm64-gnu": ["@solidrt/linux-arm64-gnu@0.0.92", "", { "os": "linux", "cpu": "arm64" }, "sha512-7o/8JsEskmXmKWcaG6trrALh2D2Z6PgVSvRaIxupZImkfttQpnNdGeEK+zhWxnPE4uxaKAYI2D2QGcWJ1uRNNA=="],
+    "@solidrt/linux-arm64-gnu": ["@solidrt/linux-arm64-gnu@0.0.93", "", { "os": "linux", "cpu": "arm64" }, "sha512-H1m0kX7KH5e5UEhYd6ny4E30zUPIVVRWauNZAXzcdw4OMiKSPwkzCUaagpPYfNNdP5txbiM38oDGDmo+xwemiw=="],
 
-    "@solidrt/linux-x64-gnu": ["@solidrt/linux-x64-gnu@0.0.92", "", { "os": "linux", "cpu": "x64" }, "sha512-QoueCop8im1CEJoDL0445DPGdmF9pmYRUDsyFsLcQ0sFQM0BWNWqqcnSqVkT1Wp5oWdMKxM9CMo9fqVFtE6z4g=="],
+    "@solidrt/linux-x64-gnu": ["@solidrt/linux-x64-gnu@0.0.93", "", { "os": "linux", "cpu": "x64" }, "sha512-Wtg+rT4eDlrPuI8PpJEFDIE6TBe2ZYXs1xB1cb5WAo2fFcUNkKK4Y7soCMdSPU6Y04ath3gZgYpIrvKGUJa89Q=="],
 
-    "@solidrt/test": ["@solidrt/test@0.0.92", "", { "peerDependencies": { "@solidrt/core": "0.0.92" } }, "sha512-A9oY5UWc5mUXvXZUTgP8NTSAn54TlKQzhbL3I/rpfII26D5U7pVpG446fO8Tao3EC9/ytfUQQmVmeY6AM15Kpw=="],
+    "@solidrt/test": ["@solidrt/test@0.0.93", "", { "peerDependencies": { "@solidrt/core": "0.0.93" } }, "sha512-S/rrMQVb8W48zExF5e7sZioivrb5IV4vlfzGNxBU9QR7oeyDl5WXqid2y39FQc3HZEkAwOCsCHDZkJZMo0j1wQ=="],
 
-    "@solidrt/win32-x64-msvc": ["@solidrt/win32-x64-msvc@0.0.92", "", { "os": "win32", "cpu": "x64" }, "sha512-R3n66OiEQhIt+aADjNhEyFmFT2NfPiPd4BdYcxJh9NckiRAb0vEQjpxcjBoXuzXkHgEMEdCGyAcWlGUV+OFTXA=="],
+    "@solidrt/win32-x64-msvc": ["@solidrt/win32-x64-msvc@0.0.93", "", { "os": "win32", "cpu": "x64" }, "sha512-Cge5bxnV/18y3jz24cEVqUxtk6GLp842fQuhR/koFCHNF4x7a9HEpfUpRAPC4UlKq6xWJ1vCP0xadILkIqf57g=="],
 
     "@typescript/typescript-aix-ppc64": ["@typescript/typescript-aix-ppc64@7.0.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-MTKKkWB7p/0E9xi1d1tHtZ5PiLkGEMIq88pK2CubZjOsLtYTLqhgIgi6zepFa+9GHZ6h05NMCkQxGKiPXMxXtQ=="],
 
