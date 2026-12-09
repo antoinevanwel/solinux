@@ -12,16 +12,16 @@ terminal. The guest has network access, so `apk add` works.
 
 ## Download
 
-Prebuilt binaries from the [latest release](https://github.com/antoinevanwel/solinux/releases/latest):
+Prebuilt binaries from the [latest release](https://github.com/wellawaretech/solinux/releases/latest):
 
 | Platform | Download |
 |---|---|
-| Linux x64 | [solinux-linux-x64.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-linux-x64.tar.gz) |
-| Linux arm64 | [solinux-linux-arm64.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-linux-arm64.tar.gz) |
-| macOS (Apple silicon) | [solinux-macos-arm64.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-macos-arm64.tar.gz) |
-| Windows x64 | [solinux-windows-x64.zip](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-windows-x64.zip) |
-| Android (arm64) | [solinux-android-arm64.apk](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-android-arm64.apk) |
-| Source of the third-party binaries | [solinux-sources.tar.gz](https://github.com/antoinevanwel/solinux/releases/latest/download/solinux-sources.tar.gz) |
+| Linux x64 | [solinux-linux-x64.tar.gz](https://github.com/wellawaretech/solinux/releases/latest/download/solinux-linux-x64.tar.gz) |
+| Linux arm64 | [solinux-linux-arm64.tar.gz](https://github.com/wellawaretech/solinux/releases/latest/download/solinux-linux-arm64.tar.gz) |
+| macOS (Apple silicon) | [solinux-macos-arm64.tar.gz](https://github.com/wellawaretech/solinux/releases/latest/download/solinux-macos-arm64.tar.gz) |
+| Windows x64 | [solinux-windows-x64.zip](https://github.com/wellawaretech/solinux/releases/latest/download/solinux-windows-x64.zip) |
+| Android (arm64) | [solinux-android-arm64.apk](https://github.com/wellawaretech/solinux/releases/latest/download/solinux-android-arm64.apk) |
+| Source of the third-party binaries | [solinux-sources.tar.gz](https://github.com/wellawaretech/solinux/releases/latest/download/solinux-sources.tar.gz) |
 
 Each archive holds a single executable, `solinux` (`solinux.exe` on
 Windows), with its license notices next to it.
